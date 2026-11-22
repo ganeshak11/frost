@@ -27,6 +27,7 @@ because it's disabled until something is typed.*
 9. [Going back](#9-going-back)
 10. [Round two: Steam, and the shared-bytes problem](#10-round-two-steam-and-the-shared-bytes-problem)
 11. [Which installed apps are worth trying](#11-which-installed-apps-are-worth-trying)
+12. [Termux: no patching needed](#12-termux-no-patching-needed)
 
 ## 1. The idea and why React Native
 
@@ -470,3 +471,40 @@ has `assets/index.android.bundle` (React Native) or `libflutter.so` (Flutter).
 
 Re-signing is never invisible to an app: anything that checks its signature, or a server that
 checks the app's attestation, can tell. Only patch apps where nothing of value rides on that.
+
+## 12. Termux: no patching needed
+
+Termux is the one app here that must **not** be patched: Termux, Termux:API, Termux:Boot,
+Termux:Widget and Termux:GUI share one signature and one Linux user ID (`sharedUserId`), so
+re-signing Termux means re-signing and reinstalling all five, which wipes Termux's home: every
+package, dotfile and script.
+
+It doesn't need it. Almost everything on a Termux screen is terminal cells, and Termux reads their
+colours and font from `~/.termux/`. So Frost for Termux is three files, the same palette kitty and
+Konsole get from `extras/terminal`:
+
+| File | What Frost puts there |
+|---|---|
+| `colors.properties` | `background` obsidian `#0b0b0e`, `foreground` text `#ECECF1`, `cursor` Frost red, `color0`–`color15` the Frost ANSI colours. Generated from `palette/frost.toml`. |
+| `font.ttf` | JetBrains Mono Nerd Font Mono (the kitty font; the Nerd glyphs keep prompt icons working), copied from the laptop if it's installed. |
+| `termux.properties` | Only four keys set, the rest of the file (your extra-keys row) left alone: `use-black-ui = true` (black drawer, menus, dialogs), `terminal-cursor-style = bar` and `terminal-cursor-blink-rate = 600` (the thin blinking beam, like kitty), `terminal-margin-horizontal = 6`. |
+
+Android doesn't let adb write into another app's private folder (`run-as` only works on debuggable
+apps), so it's two steps:
+
+```bash
+extras/android/termux/install.sh       # laptop: build, push to /sdcard/Download/frost-termux/
+```
+
+```bash
+bash /sdcard/Download/frost-termux/apply.sh            # in Termux: apply and reload
+bash /sdcard/Download/frost-termux/apply.sh --revert   # in Termux: put back what was there
+```
+
+`apply.sh` saves your own three files to `~/.termux/frost-backup/` on its first run and never
+overwrites that backup, so `--revert` restores exactly what you had, even after re-applying. If
+Termux can't read `/sdcard`, it says so: run `termux-setup-storage` once and allow it.
+
+Done on this phone (Termux 0.118.3 from GitHub): the colours, font, margin and black UI applied
+at once through `termux-reload-settings`. The bar cursor shows in new sessions. After a change to
+`palette/frost.toml`, run both steps again.

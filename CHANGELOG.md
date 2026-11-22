@@ -6,6 +6,9 @@
   from its APK (no source), re-sign it and install it back over adb. Reads the Hermes string table
   so a colour that shares bytes with another string (Steam's API method names) is never corrupted,
   and checks every string afterwards. Done on MY(suru) BUS Passenger and Steam from the Play Store.
+- **Frost for Termux** (`extras/android/termux`): Frost colours, the JetBrains Mono Nerd font, a
+  thin red cursor and the black UI, from the same palette as the laptop terminal. Nothing is
+  patched, and `--revert` puts back exactly what was there.
 - **Frost for the terminal** (`extras/terminal`): one palette file (`palette/frost.toml`) and themes
   generated from it for kitty, Konsole / Yakuake, Zellij, Neovim, Vim, bat and man pages, fzf,
   `LS_COLORS`, lsd, eza, lazygit, lazydocker, k9s, btop, bottom, yazi, ranger, nnn, fastfetch, glow,
