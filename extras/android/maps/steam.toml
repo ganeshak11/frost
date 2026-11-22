@@ -1,0 +1,66 @@
+# Steam (com.valvesoftware.android.steam.community) -> Frost.
+# Read from the Hermes bundle and a screenshot of the sign-in screen: background
+# #2a2c34, banner and inputs #1f2127, text #dfe3e6, muted #8b929a, blue accent.
+# Steam's greys go dark -> light onto obsidian, surface, raised, line, dim.
+[map]
+# darkest -> obsidian
+"#0b0d10" = "#0b0b0e"
+"#191c24" = "#0b0b0e"
+"#2a2c34" = "#0b0b0e"   # page background
+# panels, inputs -> surface
+"#1f2127" = "#16161b"
+"#212530" = "#16161b"
+"#23252a" = "#16161b"
+"#25282e" = "#16161b"
+# raised -> raised
+"#292e3d" = "#1e1f24"
+"#2f343e" = "#1e1f24"
+"#30333a" = "#1e1f24"
+"#313749" = "#1e1f24"
+# borders, dividers -> line
+"#333842" = "#2a2a31"
+"#334254" = "#2a2a31"
+"#344054" = "#2a2a31"
+"#394056" = "#2a2a31"
+"#394353" = "#2a2a31"
+"#394659" = "#2a2a31"
+"#3c3f49" = "#2a2a31"
+"#3d3f49" = "#2a2a31"
+"#3d4450" = "#2a2a31"
+# disabled -> dim
+"#3f4c62" = "#4a4a55"
+"#414962" = "#4a4a55"
+"#44536c" = "#4a4a55"
+"#475467" = "#4a4a55"
+"#49536e" = "#4a4a55"
+# text
+"#dfe3e6" = "#ECECF1"   # normal text
+"#8b929a" = "#9A9AA6"   # muted
+"#98a2b3" = "#9A9AA6"
+"#667085" = "#62626e"   # faint
+# Steam blue -> Frost red
+"#1a97ff" = "#F21D43"
+"#1a99ff" = "#F21D43"
+"#1a9fff" = "#F21D43"
+"#2e90fa" = "#F21D43"
+"#175cd3" = "#F21D43"
+"#06bfff" = "#ff5c78"   # light blue -> soft red
+"#66c0f4" = "#ff5c78"
+"#53b1fd" = "#ff5c78"
+"#1849a9" = "#7a1024"   # dark blue -> deep red
+"#194185" = "#7a1024"
+# Steam's blues share their "#1" with API method names ("...RevokeToken#1"), so
+# their bytes can't change. These two reds are clean: written as exactly Frost
+# red / deep red, the blue strings get pointed at them instead.
+"#dc2626" = "#F21D43"
+"#7f1d1d" = "#7a1024"
+
+[raw]
+"rgb(16, 17, 20)"       = "rgb(11, 11, 14)"
+"rgb(18, 18, 18)"       = "rgb(11, 11, 14)"
+"rgb(27, 28, 33)"       = "rgb(22, 22, 27)"
+"rgb(28, 28, 30)"       = "rgb(22, 22, 27)"
+"rgb(34, 36, 41)"       = "rgb(30, 31, 36)"
+"rgb(39, 39, 41)"       = "rgb(42, 42, 49)"
+"rgba(27, 30, 35, 0.8)" = "rgba(22, 22, 27, 0.8)"
+"rgb(10, 132, 255)"     = "rgb(242, 29,  67)"

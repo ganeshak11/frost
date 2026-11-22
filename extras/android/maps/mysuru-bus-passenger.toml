@@ -1,0 +1,23 @@
+# MY(suru) BUS Passenger -> Frost. Colours read from the compiled Hermes bundle.
+[map]
+"#1e1e2f" = "#0b0b0e"   # main background      -> obsidian
+"#2a2a40" = "#16161b"   # cards, tables        -> surface
+# "#2a2a40" shares its "40" with the strings "40" and "40%" (a size), so it
+# can't be rewritten in place. Pinterest red from the bundled social icons
+# (never shown in this app) is clean: written as #16161b, the cards colour
+# string is pointed at it instead.
+"#cb2027" = "#16161b"
+"#3c3c55" = "#1e1f24"   # row hover            -> raised
+"#8a63d2" = "#F21D43"   # primary accent       -> Frost red
+"#895fd8" = "#F21D43"   # active tab           -> Frost red
+"#7d7dd4" = "#2a2a31"   # inactive tab         -> line (quiet)
+"#b0b0c0" = "#9A9AA6"   # secondary text       -> muted
+"#8b5cf6" = "#ff5c78"   # violet highlight     -> soft red
+"#10b981" = "#4ade80"   # success              -> ok
+"#3b82f6" = "#60a5fa"   # info blue            -> info
+"#ef4444" = "#ff5c5c"   # danger               -> error
+
+[raw]
+# purple tints (#a855f7 at 10% / 15%) -> Frost red tints; extra space keeps the length
+"rgba(168, 85, 247, 0.15)" = "rgba(242, 29,  67, 0.15)"
+"rgba(168, 85, 247, 0.1)"  = "rgba(242, 29,  67, 0.1)"
