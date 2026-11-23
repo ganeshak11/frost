@@ -83,6 +83,11 @@ for app in "${APPS[@]}"; do
   if ! build_commons "$cv"; then FAILED+=("$app(commons $cv)"); cd "$WORK"; continue; fi
   sed -i -E "s/^commons *= *\"[^\"]+\"/commons = \"$cv-frost\"/" gradle/libs.versions.toml
   sed -i -E 's/^VERSION_NAME=(.*)$/VERSION_NAME=\1-frost/' gradle.properties
+  # Home-screen name "frost-<Name>" in every language, so these never get mixed
+  # up with the phone's own Gallery/Clock/... while both are installed.
+  name=$(grep -h 'name="app_launcher_name"' app/src/main/res/values/*.xml | head -1 | sed -E 's/.*>([^<]*)<.*/\1/')
+  grep -rl 'name="app_launcher_name"' app/src/main/res/values*/ | xargs sed -i -E \
+    "s|(<string name=\"app_launcher_name\"[^>]*>)[^<]*(</string>)|\1frost-$name\2|"
   grep -q 'mavenLocal()' settings.gradle.kts || sed -i 's/mavenCentral()/mavenCentral()\n        mavenLocal()/' settings.gradle.kts
   echo "sdk.dir=$SDK" > local.properties
   echo "-- $app" >>"$LOG"
