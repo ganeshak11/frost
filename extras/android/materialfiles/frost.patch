@@ -1,0 +1,664 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index a0fc881..691c26e 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -36,7 +36,7 @@ android {
+         //noinspection OldTargetApi
+         targetSdk 36
+         versionCode 40
+-        versionName '1.7.5'
++        versionName '1.7.5-frost'
+         resValue 'string', 'app_version', versionName + ' (' + versionCode + ')'
+         buildConfigField 'String', 'FILE_PROVIDIER_AUTHORITY', 'APPLICATION_ID + ".file_provider"'
+         resValue 'string', 'app_provider_authority', applicationId + '.app_provider'
+diff --git a/app/src/main/java/me/zhanghai/android/files/filelist/FileListAdapter.kt b/app/src/main/java/me/zhanghai/android/files/filelist/FileListAdapter.kt
+index 0d300ae..d1609eb 100644
+--- a/app/src/main/java/me/zhanghai/android/files/filelist/FileListAdapter.kt
++++ b/app/src/main/java/me/zhanghai/android/files/filelist/FileListAdapter.kt
+@@ -189,7 +189,7 @@ class FileListAdapter(
+                 background = if (viewType == FileViewType.GRID && isMaterial3Theme) {
+                     CheckableItemBackground.create(4f, 12f, context)
+                 } else {
+-                    CheckableItemBackground.create(0f, 0f, context)
++                    CheckableItemBackground.create(4f, 14f, context)
+                 }
+             }
+             thumbnailOutlineView?.apply {
+diff --git a/app/src/main/java/me/zhanghai/android/files/theme/custom/ThemeColor.kt b/app/src/main/java/me/zhanghai/android/files/theme/custom/ThemeColor.kt
+index 410cd09..ba1a2f4 100644
+--- a/app/src/main/java/me/zhanghai/android/files/theme/custom/ThemeColor.kt
++++ b/app/src/main/java/me/zhanghai/android/files/theme/custom/ThemeColor.kt
+@@ -23,5 +23,6 @@ enum class ThemeColor(@ColorRes val resourceId: Int) {
+     MATERIAL_DEEP_ORANGE(R.color.material_deep_orange),
+     MATERIAL_BROWN(R.color.material_brown),
+     MATERIAL_GREY(R.color.material_grey),
+-    MATERIAL_BLUE_GREY(R.color.material_blue_grey)
++    MATERIAL_BLUE_GREY(R.color.material_blue_grey),
++    FROST(R.color.frost);
+ }
+diff --git a/app/src/main/java/me/zhanghai/android/files/ui/CheckableItemBackground.kt b/app/src/main/java/me/zhanghai/android/files/ui/CheckableItemBackground.kt
+index 455d2f9..8c8dd47 100644
+--- a/app/src/main/java/me/zhanghai/android/files/ui/CheckableItemBackground.kt
++++ b/app/src/main/java/me/zhanghai/android/files/ui/CheckableItemBackground.kt
+@@ -40,7 +40,7 @@ object CheckableItemBackground {
+             val checkedDrawable = GradientDrawable().apply {
+                 cornerRadius = context.dpToDimension(cornerSizeDp)
+                 val primaryColor = context.getColorByAttr(androidx.appcompat.R.attr.colorPrimary)
+-                setColor(primaryColor.asColor().withModulatedAlpha(0.12f).value)
++                setColor(primaryColor.asColor().withModulatedAlpha(0.22f).value)
+                 setStroke(2 * context.dpToDimensionPixelOffset(insetDp), Color.TRANSPARENT)
+             }
+             addState(intArrayOf(android.R.attr.state_checked), checkedDrawable)
+diff --git a/app/src/main/res/drawable/frost_glass_panel.xml b/app/src/main/res/drawable/frost_glass_panel.xml
+new file mode 100644
+index 0000000..55b96c9
+--- /dev/null
++++ b/app/src/main/res/drawable/frost_glass_panel.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++
++<!-- Frost glass panel: the glass fill, a hairline white border, radius 18. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <solid android:color="@color/frost_glass" />
++    <stroke android:width="1dp" android:color="@color/frost_border" />
++    <corners android:radius="18dp" />
++</shape>
+diff --git a/app/src/main/res/drawable/frost_icon_tile.xml b/app/src/main/res/drawable/frost_icon_tile.xml
+new file mode 100644
+index 0000000..a3064f9
+--- /dev/null
++++ b/app/src/main/res/drawable/frost_icon_tile.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++
++<!-- The glass tile behind each file icon, like Frost Mobile's app icons. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <solid android:color="@color/frost_faint" />
++    <stroke android:width="1dp" android:color="@color/frost_border" />
++    <corners android:radius="12dp" />
++</shape>
+diff --git a/app/src/main/res/drawable/frost_sheet.xml b/app/src/main/res/drawable/frost_sheet.xml
+new file mode 100644
+index 0000000..22ca628
+--- /dev/null
++++ b/app/src/main/res/drawable/frost_sheet.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++
++<!-- Frost sheet: menus and the selection toolbar, solid enough to read over anything. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <solid android:color="@color/frost_sheet" />
++    <stroke android:width="1dp" android:color="@color/frost_border" />
++    <corners android:radius="18dp" />
++</shape>
+diff --git a/app/src/main/res/layout/file_item_list.xml b/app/src/main/res/layout/file_item_list.xml
+index 1bb5d58..923c5d1 100644
+--- a/app/src/main/res/layout/file_item_list.xml
++++ b/app/src/main/res/layout/file_item_list.xml
+@@ -25,6 +25,12 @@
+         android:duplicateParentState="true"
+         android:padding="@dimen/touch_target_large_icon_padding">
+ 
++        <View
++            android:layout_width="match_parent"
++            android:layout_height="match_parent"
++            android:background="@drawable/frost_icon_tile"
++            android:duplicateParentState="true" />
++
+         <me.zhanghai.android.files.ui.DisabledAlphaImageView
+             android:id="@+id/iconImage"
+             android:layout_width="@dimen/icon_size"
+diff --git a/app/src/main/res/layout/file_list_fragment_app_bar_include.xml b/app/src/main/res/layout/file_list_fragment_app_bar_include.xml
+index 769a38b..6e78cf7 100644
+--- a/app/src/main/res/layout/file_list_fragment_app_bar_include.xml
++++ b/app/src/main/res/layout/file_list_fragment_app_bar_include.xml
+@@ -16,12 +16,17 @@
+         android:layout_height="wrap_content"
+         android:background="?colorAppBarSurface"
+         android:theme="?actionBarTheme"
+-        app:liftOnScroll="true"
++        app:elevation="0dp"
++        app:liftOnScroll="false"
+         app:liftOnScrollTargetViewId="@id/recyclerView">
+ 
+         <FrameLayout
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
++            android:layout_marginStart="12dp"
++            android:layout_marginEnd="12dp"
++            android:layout_marginTop="8dp"
++            android:background="@drawable/frost_glass_panel"
+             app:layout_scrollFlags="@integer/file_list_toolbar_scroll_flags">
+ 
+             <me.zhanghai.android.files.ui.CrossfadeSubtitleToolbar
+@@ -41,7 +46,7 @@
+                 android:layout_height="?actionBarSize"
+                 android:paddingStart="@dimen/file_list_toolbar_padding_start"
+                 android:paddingEnd="@dimen/file_list_toolbar_padding_end_with_overflow"
+-                android:background="?colorAppBarSurface"
++                android:background="@drawable/frost_sheet"
+                 android:visibility="gone"
+                 app:navigationIcon="@drawable/close_icon_control_normal_24dp"
+                 app:popupTheme="?actionBarPopupTheme" />
+diff --git a/app/src/main/res/layout/file_list_fragment_content_include.xml b/app/src/main/res/layout/file_list_fragment_content_include.xml
+index 539ee9b..e021eca 100644
+--- a/app/src/main/res/layout/file_list_fragment_content_include.xml
++++ b/app/src/main/res/layout/file_list_fragment_content_include.xml
+@@ -52,7 +52,13 @@
+         <androidx.swiperefreshlayout.widget.ThemedSwipeRefreshLayout
+             android:id="@+id/swipeRefreshLayout"
+             android:layout_width="match_parent"
+-            android:layout_height="match_parent">
++            android:layout_height="match_parent"
++            android:layout_marginStart="12dp"
++            android:layout_marginEnd="12dp"
++            android:layout_marginTop="4dp"
++            android:background="@drawable/frost_glass_panel"
++            android:clipToOutline="true"
++            tools:targetApi="31">
+ 
+             <androidx.recyclerview.widget.RecyclerView
+                 android:id="@+id/recyclerView"
+diff --git a/app/src/main/res/layout/file_list_fragment_include.xml b/app/src/main/res/layout/file_list_fragment_include.xml
+index a873bff..83d2c5c 100644
+--- a/app/src/main/res/layout/file_list_fragment_include.xml
++++ b/app/src/main/res/layout/file_list_fragment_include.xml
+@@ -50,7 +50,7 @@
+             android:layout_width="wrap_content"
+             android:layout_height="match_parent"
+             android:layout_gravity="start"
+-            android:background="?colorSurface"
++            android:background="@color/frost_sheet"
+             android:fitsSystemWindows="true" />
+     </androidx.drawerlayout.widget.DrawerLayout>
+ </merge>
+diff --git a/app/src/main/res/values-night/colors.xml b/app/src/main/res/values-night/colors.xml
+index a4e964d..e7468fb 100644
+--- a/app/src/main/res/values-night/colors.xml
++++ b/app/src/main/res/values-night/colors.xml
+@@ -17,16 +17,16 @@
+ 
+     <color name="activity_icon_tint">@color/secondary_text_default_material_dark</color>
+ 
+-    <color name="file_icon_light_blue">#6F9EF3</color>
+-    <color name="file_icon_blue">#4285F4</color>
+-    <color name="file_icon_cyan">#78D9EC</color>
+-    <color name="file_icon_light_green">#81C995</color>
+-    <color name="file_icon_green">#4FB885</color>
+-    <color name="file_icon_deep_green">#3FB179</color>
+-    <color name="file_icon_grey">#9AA0A6</color>
+-    <color name="file_icon_orange">#FD9167</color>
+-    <color name="file_icon_purple">#C58AF9</color>
+-    <color name="file_icon_red">#F28B82</color>
+-    <color name="file_icon_deep_red">#E8877F</color>
+-    <color name="file_icon_yellow">#F8CF5C</color>
++    <color name="file_icon_light_blue">#F21D43</color>
++    <color name="file_icon_blue">#F21D43</color>
++    <color name="file_icon_cyan">#F21D43</color>
++    <color name="file_icon_light_green">#F21D43</color>
++    <color name="file_icon_green">#F21D43</color>
++    <color name="file_icon_deep_green">#F21D43</color>
++    <color name="file_icon_grey">#F21D43</color>
++    <color name="file_icon_orange">#F21D43</color>
++    <color name="file_icon_purple">#F21D43</color>
++    <color name="file_icon_red">#F21D43</color>
++    <color name="file_icon_deep_red">#F21D43</color>
++    <color name="file_icon_yellow">#F21D43</color>
+ </resources>
+diff --git a/app/src/main/res/values-night/colors_custom.xml b/app/src/main/res/values-night/colors_custom.xml
+index 3b5bc85..0b62848 100644
+--- a/app/src/main/res/values-night/colors_custom.xml
++++ b/app/src/main/res/values-night/colors_custom.xml
+@@ -20,4 +20,5 @@
+     <color name="material_brown">@color/material_brown_300</color>
+     <color name="material_grey">@color/material_grey_300</color>
+     <color name="material_blue_grey">@color/material_blue_grey_300</color>
++    <color name="frost">@color/frost_red</color>
+ </resources>
+diff --git a/app/src/main/res/values-night/themes_custom.xml b/app/src/main/res/values-night/themes_custom.xml
+index 5e9ea21..7413317 100644
+--- a/app/src/main/res/values-night/themes_custom.xml
++++ b/app/src/main/res/values-night/themes_custom.xml
+@@ -242,4 +242,16 @@
+         <item name="colorPrimaryDark">@color/color_primary_dark_black</item>
+         <item name="colorSurface">@android:color/black</item>
+     </style>
++    <style name="Theme.MaterialFiles.frost.Black">
++        <item name="colorPrimaryDark">@color/color_primary_dark_black</item>
++        <item name="colorSurface">@color/frost_obsidian</item>
++    </style>
++    <style name="Theme.MaterialFiles.Translucent.frost.Black">
++        <item name="colorPrimaryDark">@color/color_primary_dark_black</item>
++        <item name="colorSurface">@color/frost_obsidian</item>
++    </style>
++    <style name="Theme.MaterialFiles.Immersive.frost.Black">
++        <item name="colorPrimaryDark">@color/color_primary_dark_black</item>
++        <item name="colorSurface">@color/frost_obsidian</item>
++    </style>
+ </resources>
+diff --git a/app/src/main/res/values-v31/donottranslate_prefs.xml b/app/src/main/res/values-v31/donottranslate_prefs.xml
+index 7f456a0..0a9bf47 100644
+--- a/app/src/main/res/values-v31/donottranslate_prefs.xml
++++ b/app/src/main/res/values-v31/donottranslate_prefs.xml
+@@ -7,5 +7,6 @@
+ 
+ <resources>
+ 
+-    <bool name="pref_default_value_material_design_3">true</bool>
++    <!-- Frost: the Frost theme colour, not wallpaper (Material You) colours. -->
++    <bool name="pref_default_value_material_design_3">false</bool>
+ </resources>
+diff --git a/app/src/main/res/values/colors.xml b/app/src/main/res/values/colors.xml
+index 172fcf2..14494d8 100644
+--- a/app/src/main/res/values/colors.xml
++++ b/app/src/main/res/values/colors.xml
+@@ -31,16 +31,16 @@
+ 
+     <color name="shortcut_icon_background">#F5F5F5</color>
+ 
+-    <color name="file_icon_light_blue">#4B86F0</color>
+-    <color name="file_icon_blue">#4285F4</color>
+-    <color name="file_icon_cyan">#24C1E0</color>
+-    <color name="file_icon_light_green">#34A853</color>
+-    <color name="file_icon_green">#22A667</color>
+-    <color name="file_icon_deep_green">#0F9D58</color>
+-    <color name="file_icon_grey">#5F6368</color>
+-    <color name="file_icon_orange">#FD7541</color>
+-    <color name="file_icon_purple">#A142F4</color>
+-    <color name="file_icon_red">#EA4335</color>
+-    <color name="file_icon_deep_red">#DB4437</color>
+-    <color name="file_icon_yellow">#F4B400</color>
++    <color name="file_icon_light_blue">#F21D43</color>
++    <color name="file_icon_blue">#F21D43</color>
++    <color name="file_icon_cyan">#F21D43</color>
++    <color name="file_icon_light_green">#F21D43</color>
++    <color name="file_icon_green">#F21D43</color>
++    <color name="file_icon_deep_green">#F21D43</color>
++    <color name="file_icon_grey">#F21D43</color>
++    <color name="file_icon_orange">#F21D43</color>
++    <color name="file_icon_purple">#F21D43</color>
++    <color name="file_icon_red">#F21D43</color>
++    <color name="file_icon_deep_red">#F21D43</color>
++    <color name="file_icon_yellow">#F21D43</color>
+ </resources>
+diff --git a/app/src/main/res/values/colors_custom.xml b/app/src/main/res/values/colors_custom.xml
+index bede786..51075f0 100644
+--- a/app/src/main/res/values/colors_custom.xml
++++ b/app/src/main/res/values/colors_custom.xml
+@@ -20,4 +20,5 @@
+     <color name="material_brown">@color/material_brown_500</color>
+     <color name="material_grey">@color/material_grey_500</color>
+     <color name="material_blue_grey">@color/material_blue_grey_500</color>
++    <color name="frost">@color/frost_red</color>
+ </resources>
+diff --git a/app/src/main/res/values/colors_frost.xml b/app/src/main/res/values/colors_frost.xml
+new file mode 100644
+index 0000000..6a5c238
+--- /dev/null
++++ b/app/src/main/res/values/colors_frost.xml
+@@ -0,0 +1,21 @@
++<?xml version="1.0" encoding="utf-8"?>
++
++<!--
++  ~ Frost (github.com/ganeshak11/frost): the same tokens as Frost Mobile's FrostTheme.kt and the
++  ~ desktop's widgets/shared/Style.qml. Dark only.
++  -->
++<resources>
++    <color name="frost_red">#F21D43</color>
++    <color name="frost_obsidian">#0B0B0E</color>
++    <!-- The window over the wallpaper: obsidian at 0.45, so the wallpaper shows like on Frost Mobile. -->
++    <color name="frost_window">#730B0B0E</color>
++    <!-- Glass panels (toolbar pill, the file list): rgba(18, 18, 22, 0.62). -->
++    <color name="frost_glass">#9E121216</color>
++    <!-- Menus, the drawer and sheets: rgba(16, 16, 20, 0.93), solid enough to read over anything. -->
++    <color name="frost_sheet">#EE101014</color>
++    <color name="frost_border">#1FFFFFFF</color>
++    <color name="frost_faint">#14FFFFFF</color>
++    <color name="frost_hover">#1FFFFFFF</color>
++    <color name="frost_text">#F2F2F5</color>
++    <color name="frost_muted">#9A9AA6</color>
++</resources>
+diff --git a/app/src/main/res/values/donottranslate_prefs.xml b/app/src/main/res/values/donottranslate_prefs.xml
+index 5edcd34..4bc97da 100644
+--- a/app/src/main/res/values/donottranslate_prefs.xml
++++ b/app/src/main/res/values/donottranslate_prefs.xml
+@@ -35,11 +35,11 @@
+ 
+     <string name="pref_key_locale">key_locale</string>
+     <string name="pref_key_theme_color">key_theme_color</string>
+-    <string name="pref_default_value_theme_color">0</string>
++    <string name="pref_default_value_theme_color">20</string>
+     <string name="pref_key_material_design_3">key_material_design_3</string>
+     <bool name="pref_default_value_material_design_3">false</bool>
+     <string name="pref_key_night_mode">key_night_mode</string>
+-    <string name="pref_default_value_night_mode">0</string>
++    <string name="pref_default_value_night_mode">2</string>
+     <string-array name="pref_entry_values_night_mode">
+         <item>0</item>
+         <item>1</item>
+@@ -48,7 +48,7 @@
+         <item>4</item>
+     </string-array>
+     <string name="pref_key_black_night_mode">key_black_night_mode</string>
+-    <bool name="pref_default_value_black_night_mode">false</bool>
++    <bool name="pref_default_value_black_night_mode">true</bool>
+     <string name="pref_key_file_list_animation">key_file_list_animation</string>
+     <bool name="pref_default_value_file_list_animation">true</bool>
+     <string name="pref_key_file_name_ellipsize">key_file_name_ellipsize</string>
+diff --git a/app/src/main/res/values/styles.xml b/app/src/main/res/values/styles.xml
+index b828c1c..1fe100c 100644
+--- a/app/src/main/res/values/styles.xml
++++ b/app/src/main/res/values/styles.xml
+@@ -12,11 +12,13 @@
+     </style>
+ 
+     <style name="ShapeAppearance.MaterialFiles.MediumComponent" parent="ShapeAppearance.MaterialComponents.MediumComponent">
+-        <item name="cornerSize">8dp</item>
++        <item name="cornerSize">18dp</item>
+     </style>
+ 
+     <style name="TextAppearance.AppCompat.Widget.ActionBar.Subtitle.Small">
+         <item name="android:textSize" tools:ignore="SpUsage">12dp</item>
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
+     </style>
+ 
+     <!--
+@@ -33,7 +35,7 @@
+         <item name="itemHorizontalPadding">@dimen/navigation_item_horizontal_padding</item>
+         <item name="itemVerticalPadding" tools:ignore="PrivateResource">@dimen/design_navigation_item_vertical_padding</item>
+         <item name="itemShapeAppearanceOverlay">@style/ShapeAppearanceOverlay.MaterialFiles.NavigationView.Item</item>
+-        <item name="itemShapeInsetStart">0dp</item>
++        <item name="itemShapeInsetStart">8dp</item>
+         <item name="itemShapeInsetEnd">8dp</item>
+         <item name="itemShapeInsetTop">0dp</item>
+         <item name="itemShapeInsetBottom">0dp</item>
+@@ -45,9 +47,7 @@
+         <item name="dividerVerticalPadding">@dimen/design_navigation_separator_vertical_padding</item>
+     </style>
+     <style name="ShapeAppearanceOverlay.MaterialFiles.NavigationView.Item" parent="">
+-        <item name="cornerSize">50%</item>
+-        <item name="cornerSizeTopLeft">0dp</item>
+-        <item name="cornerSizeBottomLeft">0dp</item>
++        <item name="cornerSize">14dp</item>
+     </style>
+ 
+     <style name="Widget.MaterialFiles.CardView" parent="Widget.MaterialComponents.CardView">
+diff --git a/app/src/main/res/values/styles_frost.xml b/app/src/main/res/values/styles_frost.xml
+new file mode 100644
+index 0000000..c35f560
+--- /dev/null
++++ b/app/src/main/res/values/styles_frost.xml
+@@ -0,0 +1,106 @@
++<?xml version="1.0" encoding="utf-8"?>
++
++<!--
++  ~ Frost: Rufscript for all text, JetBrains Mono for numbers (sizes, dates), Frost shapes.
++  -->
++<resources xmlns:tools="http://schemas.android.com/tools">
++
++    <style name="TextAppearance.Frost.Headline1" parent="TextAppearance.MaterialComponents.Headline1">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Headline2" parent="TextAppearance.MaterialComponents.Headline2">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Headline3" parent="TextAppearance.MaterialComponents.Headline3">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Headline4" parent="TextAppearance.MaterialComponents.Headline4">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Headline5" parent="TextAppearance.MaterialComponents.Headline5">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Headline6" parent="TextAppearance.MaterialComponents.Headline6">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Subtitle1" parent="TextAppearance.MaterialComponents.Subtitle1">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Subtitle2" parent="TextAppearance.MaterialComponents.Subtitle2">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Body1" parent="TextAppearance.MaterialComponents.Body1">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Body2" parent="TextAppearance.MaterialComponents.Body2">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Button" parent="TextAppearance.MaterialComponents.Button">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++        <item name="android:textAllCaps">false</item>
++    </style>
++    <style name="TextAppearance.Frost.Caption" parent="TextAppearance.MaterialComponents.Caption">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="TextAppearance.Frost.Overline" parent="TextAppearance.MaterialComponents.Overline">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++
++    <!-- File names: Rufscript, a little larger, like Frost Mobile's app list. -->
++    <style name="TextAppearance.Frost.ListItem" parent="TextAppearance.AppCompat.Subhead">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++        <item name="android:textSize">17sp</item>
++    </style>
++    <style name="TextAppearance.Frost.ListItemSmall" parent="TextAppearance.AppCompat.Subhead">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <!-- Sizes and dates: JetBrains Mono, muted. -->
++    <style name="TextAppearance.Frost.ListItemSecondary" parent="TextAppearance.AppCompat.Body1">
++        <item name="fontFamily">@font/jetbrains_mono</item>
++        <item name="android:fontFamily">@font/jetbrains_mono</item>
++        <item name="android:textSize">12sp</item>
++        <item name="android:textColor">@color/frost_muted</item>
++    </style>
++    <style name="TextAppearance.Frost.PopupMenu" parent="TextAppearance.AppCompat.Widget.PopupMenu.Large">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++
++    <style name="TextAppearance.Frost.Toolbar.Title" parent="TextAppearance.Widget.AppCompat.Toolbar.Title">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++        <item name="android:textSize">22sp</item>
++    </style>
++    <style name="TextAppearance.Frost.Toolbar.Subtitle" parent="TextAppearance.Widget.AppCompat.Toolbar.Subtitle">
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="android:fontFamily">@font/rufscript</item>
++    </style>
++    <style name="Widget.Frost.Toolbar" parent="Widget.MaterialComponents.Toolbar">
++        <item name="titleTextAppearance">@style/TextAppearance.Frost.Toolbar.Title</item>
++        <item name="subtitleTextAppearance">@style/TextAppearance.Frost.Toolbar.Subtitle</item>
++    </style>
++
++    <!-- The new-file button: Frost red, a rounded square like Frost's tiles. -->
++    <style name="Widget.Frost.FloatingActionButton" parent="Widget.MaterialComponents.FloatingActionButton">
++        <item name="shapeAppearanceOverlay">@style/ShapeAppearanceOverlay.Frost.Tile</item>
++    </style>
++    <style name="ShapeAppearanceOverlay.Frost.Tile" parent="">
++        <item name="cornerFamily">rounded</item>
++        <item name="cornerSize">18dp</item>
++    </style>
++</resources>
+diff --git a/app/src/main/res/values/themes.xml b/app/src/main/res/values/themes.xml
+index a7e20ff..2d8972a 100644
+--- a/app/src/main/res/values/themes.xml
++++ b/app/src/main/res/values/themes.xml
+@@ -36,7 +36,41 @@
+         <item name="textInputStyle">?textInputOutlinedStyle</item>
+         <item name="minTouchTargetSize">0dp</item>
+ 
+-        <item name="colorAppBarSurface">?colorSurface</item>
++        <item name="colorAppBarSurface">@android:color/transparent</item>
++
++        <!-- Frost: Rufscript everywhere, JetBrains Mono for sizes and dates. -->
++        <item name="android:fontFamily">@font/rufscript</item>
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="textAppearanceHeadline1">@style/TextAppearance.Frost.Headline1</item>
++        <item name="textAppearanceHeadline2">@style/TextAppearance.Frost.Headline2</item>
++        <item name="textAppearanceHeadline3">@style/TextAppearance.Frost.Headline3</item>
++        <item name="textAppearanceHeadline4">@style/TextAppearance.Frost.Headline4</item>
++        <item name="textAppearanceHeadline5">@style/TextAppearance.Frost.Headline5</item>
++        <item name="textAppearanceHeadline6">@style/TextAppearance.Frost.Headline6</item>
++        <item name="textAppearanceSubtitle1">@style/TextAppearance.Frost.Subtitle1</item>
++        <item name="textAppearanceSubtitle2">@style/TextAppearance.Frost.Subtitle2</item>
++        <item name="textAppearanceBody1">@style/TextAppearance.Frost.Body1</item>
++        <item name="textAppearanceBody2">@style/TextAppearance.Frost.Body2</item>
++        <item name="textAppearanceButton">@style/TextAppearance.Frost.Button</item>
++        <item name="textAppearanceCaption">@style/TextAppearance.Frost.Caption</item>
++        <item name="textAppearanceOverline">@style/TextAppearance.Frost.Overline</item>
++        <item name="textAppearanceListItem">@style/TextAppearance.Frost.ListItem</item>
++        <item name="android:textAppearanceListItem">?textAppearanceListItem</item>
++        <item name="textAppearanceListItemSmall">@style/TextAppearance.Frost.ListItemSmall</item>
++        <item name="android:textAppearanceListItemSmall">?textAppearanceListItemSmall</item>
++        <item name="textAppearanceListItemSecondary">@style/TextAppearance.Frost.ListItemSecondary</item>
++        <item name="android:textAppearanceListItemSecondary">?textAppearanceListItemSecondary</item>
++        <item name="textAppearanceLargePopupMenu">@style/TextAppearance.Frost.PopupMenu</item>
++        <item name="textAppearanceSmallPopupMenu">@style/TextAppearance.Frost.PopupMenu</item>
++        <item name="toolbarStyle">@style/Widget.Frost.Toolbar</item>
++        <item name="floatingActionButtonStyle">@style/Widget.Frost.FloatingActionButton</item>
++        <item name="popupMenuBackground">@drawable/frost_sheet</item>
++        <item name="colorControlHighlight">@color/frost_hover</item>
++        <!-- Frost: the wallpaper behind a dimmed obsidian window, glass panels on top. -->
++        <item name="android:windowShowWallpaper">true</item>
++        <item name="android:windowBackground">@color/frost_window</item>
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
+     </style>
+     <style name="Theme.MaterialFiles" parent="Base.Theme.MaterialFiles" />
+ 
+@@ -52,6 +86,7 @@
+         <item name="android:windowContentOverlay">@null</item>
+         <item name="android:windowDisablePreview">true</item>
+         <item name="android:windowIsTranslucent">true</item>
++        <item name="android:windowShowWallpaper">false</item>
+         <item name="windowNoTitle">true</item>
+     </style>
+     <style name="Theme.MaterialFiles.Translucent" parent="Base.Theme.MaterialFiles.Translucent" />
+@@ -88,6 +123,36 @@
+         <item name="minTouchTargetSize">0dp</item>
+ 
+         <item name="colorAppBarSurface">@color/dark_50_percent</item>
++
++        <!-- Frost: Rufscript everywhere, JetBrains Mono for sizes and dates. -->
++        <item name="android:fontFamily">@font/rufscript</item>
++        <item name="fontFamily">@font/rufscript</item>
++        <item name="textAppearanceHeadline1">@style/TextAppearance.Frost.Headline1</item>
++        <item name="textAppearanceHeadline2">@style/TextAppearance.Frost.Headline2</item>
++        <item name="textAppearanceHeadline3">@style/TextAppearance.Frost.Headline3</item>
++        <item name="textAppearanceHeadline4">@style/TextAppearance.Frost.Headline4</item>
++        <item name="textAppearanceHeadline5">@style/TextAppearance.Frost.Headline5</item>
++        <item name="textAppearanceHeadline6">@style/TextAppearance.Frost.Headline6</item>
++        <item name="textAppearanceSubtitle1">@style/TextAppearance.Frost.Subtitle1</item>
++        <item name="textAppearanceSubtitle2">@style/TextAppearance.Frost.Subtitle2</item>
++        <item name="textAppearanceBody1">@style/TextAppearance.Frost.Body1</item>
++        <item name="textAppearanceBody2">@style/TextAppearance.Frost.Body2</item>
++        <item name="textAppearanceButton">@style/TextAppearance.Frost.Button</item>
++        <item name="textAppearanceCaption">@style/TextAppearance.Frost.Caption</item>
++        <item name="textAppearanceOverline">@style/TextAppearance.Frost.Overline</item>
++        <item name="textAppearanceListItem">@style/TextAppearance.Frost.ListItem</item>
++        <item name="android:textAppearanceListItem">?textAppearanceListItem</item>
++        <item name="textAppearanceListItemSmall">@style/TextAppearance.Frost.ListItemSmall</item>
++        <item name="android:textAppearanceListItemSmall">?textAppearanceListItemSmall</item>
++        <item name="textAppearanceListItemSecondary">@style/TextAppearance.Frost.ListItemSecondary</item>
++        <item name="android:textAppearanceListItemSecondary">?textAppearanceListItemSecondary</item>
++        <item name="textAppearanceLargePopupMenu">@style/TextAppearance.Frost.PopupMenu</item>
++        <item name="textAppearanceSmallPopupMenu">@style/TextAppearance.Frost.PopupMenu</item>
++        <item name="toolbarStyle">@style/Widget.Frost.Toolbar</item>
++        <item name="floatingActionButtonStyle">@style/Widget.Frost.FloatingActionButton</item>
++        <item name="popupMenuBackground">@drawable/frost_sheet</item>
++        <item name="colorControlHighlight">@color/frost_hover</item>
++
+     </style>
+     <style name="Theme.MaterialFiles.Immersive" parent="Base.Theme.MaterialFiles.Immersive" />
+ </resources>
+diff --git a/app/src/main/res/values/themes_custom.xml b/app/src/main/res/values/themes_custom.xml
+index 74d0316..2d16000 100644
+--- a/app/src/main/res/values/themes_custom.xml
++++ b/app/src/main/res/values/themes_custom.xml
+@@ -182,6 +182,15 @@
+     <style name="Theme.MaterialFiles.Immersive.material_blue_grey">
+         <item name="colorPrimary">@color/material_blue_grey_300</item>
+     </style>
++    <style name="Theme.MaterialFiles.frost">
++        <item name="colorPrimary">@color/frost</item>
++    </style>
++    <style name="Theme.MaterialFiles.Translucent.frost">
++        <item name="colorPrimary">@color/frost</item>
++    </style>
++    <style name="Theme.MaterialFiles.Immersive.frost">
++        <item name="colorPrimary">@color/frost_red</item>
++    </style>
+ 
+     <style name="Theme.MaterialFiles.color_primary.Black" />
+     <style name="Theme.MaterialFiles.Translucent.color_primary.Black" />
+@@ -243,4 +252,7 @@
+     <style name="Theme.MaterialFiles.material_blue_grey.Black" />
+     <style name="Theme.MaterialFiles.Translucent.material_blue_grey.Black" />
+     <style name="Theme.MaterialFiles.Immersive.material_blue_grey.Black" />
++    <style name="Theme.MaterialFiles.frost.Black" />
++    <style name="Theme.MaterialFiles.Translucent.frost.Black" />
++    <style name="Theme.MaterialFiles.Immersive.frost.Black" />
+ </resources>
+diff --git a/utils/generate-custom-themes.sh b/utils/generate-custom-themes.sh
+index 65fd703..23a97d9 100755
+--- a/utils/generate-custom-themes.sh
++++ b/utils/generate-custom-themes.sh
+@@ -22,6 +22,7 @@ CUSTOM_COLORS=(
+     material_brown
+     material_grey
+     material_blue_grey
++    frost
+ )
+ CUSTOM_COLORS_LIGHT=(
+     color_primary_light
+@@ -44,6 +45,7 @@ CUSTOM_COLORS_LIGHT=(
+     material_brown_500
+     material_grey_500
+     material_blue_grey_500
++    frost_red
+ )
+ CUSTOM_COLORS_DARK=(
+     color_primary_dark
+@@ -66,6 +68,7 @@ CUSTOM_COLORS_DARK=(
+     material_brown_300
+     material_grey_300
+     material_blue_grey_300
++    frost_red
+ )
+ CUSTOM_COLORS_XML='../app/src/main/res/values/colors_custom.xml'
+ CUSTOM_COLORS_NIGHT_XML='../app/src/main/res/values-night/colors_custom.xml'
+@@ -161,10 +164,16 @@ EOF
+ for color_index in "${!CUSTOM_COLORS[@]}"; do
+     for theme_suffix in "${THEME_SUFFIXES[@]}"; do
+         color="${CUSTOM_COLORS[color_index]}"
++        # Frost: obsidian surfaces instead of pure black.
++        if [[ "${color}" == 'frost' ]]; then
++            surface_color='@color/frost_obsidian'
++        else
++            surface_color='@android:color/black'
++        fi
+         cat >>"${CUSTOM_THEMES_NIGHT_XML}" <<EOF
+     <style name="Theme.MaterialFiles${theme_suffix}.${color}.Black">
+         <item name="colorPrimaryDark">@color/color_primary_dark_black</item>
+-        <item name="colorSurface">@android:color/black</item>
++        <item name="colorSurface">${surface_color}</item>
+     </style>
+ EOF
+     done
