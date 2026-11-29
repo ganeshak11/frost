@@ -178,6 +178,20 @@ def kitty(image):
     done.append("kitty" + (" (+ wallpaper)" if image else ""))
 
 
+def kitty_image():
+    """The background_image kitty.conf sets, if it points at a real file."""
+    conf = CFG / "kitty/kitty.conf"
+    if not conf.exists():
+        return None
+    for line in conf.read_text().splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0] == "background_image":
+            pic = Path(os.path.expanduser(parts[1].strip()))
+            if parts[1].strip() != "none" and pic.is_file():
+                return pic
+    return None
+
+
 def konsole(image):
     if not have("konsole", "yakuake"):
         return skipped.append("Konsole")
@@ -185,16 +199,53 @@ def konsole(image):
     if image:
         own(B / "wallpaper/terminal-bg.png", HOME / ".local/share/frost/terminal-bg.png")
         scheme = scheme.replace("Wallpaper=\n", f"Wallpaper={HOME}/.local/share/frost/terminal-bg.png\n")
+    elif (pic := kitty_image()):
+        # no Frost image asked for: keep the picture kitty already uses, so
+        # Konsole and Yakuake don't lose their background to a bare scheme
+        scheme = scheme.replace("Wallpaper=\n", f"Wallpaper={pic}\n")
+        scheme = scheme.replace("WallpaperOpacity=1\n", "WallpaperOpacity=0.56\n")
     own_text(scheme, HOME / ".local/share/konsole/Frost.colorscheme")
     rc = CFG / "konsolerc"
     prof = subprocess.run(["kreadconfig6", "--file", str(rc), "--group", "Desktop Entry", "--key", "DefaultProfile"],
                           capture_output=True, text=True).stdout.strip()
-    if prof:
-        set_ini(HOME / ".local/share/konsole" / prof, "Appearance", "ColorScheme", "Frost")
-    else:
-        own_text("[Appearance]\nColorScheme=Frost\nFont=JetBrains Mono,10,-1,5,400,0,0,0,0,0\n\n"
-                 "[General]\nName=Frost\nParent=FALLBACK/\n", HOME / ".local/share/konsole/Frost.profile")
+    if not prof:
+        own_text("[General]\nName=Frost\nParent=FALLBACK/\n", HOME / ".local/share/konsole/Frost.profile")
         set_ini(rc, "Desktop Entry", "DefaultProfile", "Frost.profile")
+        prof = "Frost.profile"
+    # the profile: the same type, cursor and breathing room as kitty
+    pf = HOME / ".local/share/konsole" / prof
+    for group, key, value in (
+            ("Appearance", "ColorScheme", "Frost"),
+            ("Appearance", "Font", "JetBrains Mono,10,-1,5,400,0,0,0,0,0"),
+            ("Appearance", "LineSpacing", "2"),
+            ("Appearance", "UseFontLineChararacters", "true"),
+            ("Appearance", "BoldIntense", "true"),
+            ("General", "TerminalMargin", "12"),
+            ("General", "TerminalCenter", "true"),
+            ("Cursor Options", "CursorShape", "1"),            # I-beam
+            ("Cursor Options", "UseCustomCursorColor", "true"),
+            ("Cursor Options", "CustomCursorColor", "242,29,67"),
+            ("Cursor Options", "CustomCursorTextColor", "11,11,14"),
+            ("Terminal Features", "BlinkingCursorEnabled", "true"),
+            ("Terminal Features", "UrlHintsModifiers", "67108864"),  # Ctrl: show link hints
+            ("Scrolling", "ScrollBarPosition", "2"),           # hidden; scroll with the wheel
+            ("Scrolling", "HistorySize", "15000")):
+        set_ini(pf, group, key, value)
+    # Konsole's window: Frost colours and the red-pill tab bar
+    own(B / "konsole/frost-tabs.css", HOME / ".local/share/frost/konsole-tabs.css")
+    set_ini(rc, "TabBar", "TabBarUseUserStyleSheet", "true")
+    set_ini(rc, "TabBar", "TabBarUserStyleSheetFile", f"file://{HOME}/.local/share/frost/konsole-tabs.css")
+    if (HOME / ".local/share/color-schemes/FrostDark.colors").exists():
+        set_ini(rc, "UiSettings", "ColorScheme", "FrostDark")
+    # Yakuake: the Frost skin
+    if have("yakuake"):
+        skin = B / "yakuake/frost"
+        for f in sorted(skin.rglob("*")):
+            if f.is_file():
+                own(f, HOME / ".local/share/yakuake/skins/frost" / f.relative_to(skin))
+        yrc = CFG / "yakuakerc"
+        set_ini(yrc, "Appearance", "Skin", "frost")
+        set_ini(yrc, "Appearance", "SkinInstalledWithKns", "false")
     done.append("Konsole / Yakuake")
 
 

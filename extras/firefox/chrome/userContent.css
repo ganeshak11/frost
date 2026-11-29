@@ -1,10 +1,148 @@
-/* Frost / Obsidian Glass: black new-tab and home page with a red accent. */
-@-moz-document url("about:newtab"), url("about:home"), url("about:blank") {
-  body, html { background-color: #0b0b0e !important; }
+/* Frost / Obsidian Glass for Firefox pages: crimson glass.
+   Every page: Frost red for form controls, selection and scrollbars.
+   New tab / home: obsidian with a crimson glow, a frosted search pill and
+   glass shortcut tiles. Firefox's own pages (settings, add-ons, about:*):
+   Frost colours. */
+
+/* ── every page ──────────────────────────────────────────────────────── */
+:root {
+  accent-color: #F21D43;
+  scrollbar-color: rgba(242, 29, 67, 0.55) transparent;
+}
+::selection { background-color: rgba(242, 29, 67, 0.5); color: #fff; }
+
+/* ── new tab and home ────────────────────────────────────────────────── */
+@-moz-document url("about:newtab"), url("about:home"), url("about:privatebrowsing") {
   :root {
     --newtab-background-color: #0b0b0e !important;
-    --newtab-background-color-secondary: #16161b !important;
-    --newtab-primary-action-background: #F21D43 !important;
+    --newtab-background-color-secondary: rgba(255, 255, 255, 0.05) !important;
     --newtab-text-primary-color: #ECECF1 !important;
+    --newtab-text-secondary-color: #9A9AA6 !important;
+    --newtab-primary-action-background: #F21D43 !important;
+    --newtab-primary-element-hover-color: #ff3358 !important;
+    --newtab-element-hover-color: rgba(255, 255, 255, 0.08) !important;
+    --newtab-element-active-color: rgba(255, 255, 255, 0.12) !important;
+    --newtab-border-color: rgba(255, 255, 255, 0.085) !important;
+    --newtab-button-background: rgba(255, 255, 255, 0.05) !important;
+    --newtab-button-hover-background: rgba(255, 255, 255, 0.09) !important;
+    --newtab-wordmark-color: #ECECF1 !important;
+    --color-accent-primary: #F21D43 !important;
+    --focus-outline-color: #F21D43 !important;
+    --border-radius-large: 16px !important;
+  }
+  html, body {
+    background-color: #110b0f !important;
+    background-image:
+      radial-gradient(1000px 600px at 85% 105%, rgba(242, 29, 67, 0.34), transparent 70%),
+      radial-gradient(800px 500px at 8% -5%, rgba(242, 29, 67, 0.22), transparent 70%),
+      radial-gradient(700px 400px at 50% 35%, rgba(255, 92, 120, 0.10), transparent 70%),
+      linear-gradient(115deg, rgba(255, 255, 255, 0.02) 0%, rgba(255, 255, 255, 0) 40%,
+                      rgba(255, 255, 255, 0.035) 60%, rgba(255, 255, 255, 0) 80%) !important;
+    background-attachment: fixed !important;
+    color: #ECECF1 !important;
+  }
+
+  /* search: a frosted pill that glows crimson on focus */
+  .search-wrapper .search-inner-wrapper,
+  .search-wrapper .search-handoff-button,
+  .search-wrapper input {
+    background-color: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 18px !important;
+    color: #ECECF1 !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 12px 40px rgba(0, 0, 0, 0.45) !important;
+    backdrop-filter: blur(24px) saturate(1.4) !important;
+  }
+  .search-wrapper .search-handoff-button:hover,
+  .search-wrapper input:hover { background-color: rgba(255, 255, 255, 0.08) !important; }
+  .search-wrapper.fake-focus .search-handoff-button,
+  .search-wrapper input:focus {
+    border-color: #F21D43 !important;
+    box-shadow: 0 0 0 1px #F21D43, 0 0 28px rgba(242, 29, 67, 0.35) !important;
+  }
+  .search-wrapper .search-button { background-color: transparent !important; fill: #F21D43 !important; }
+
+  /* shortcuts: glass tiles, crimson rim on hover */
+  .top-site-outer .tile, .top-site-outer .top-site-icon {
+    background-color: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    border-radius: 16px !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+  }
+  .top-site-outer:is(:hover, :focus-within) .tile {
+    background-color: rgba(242, 29, 67, 0.14) !important;
+    border-color: rgba(255, 92, 120, 0.55) !important;
+    box-shadow: 0 0 22px rgba(242, 29, 67, 0.3) !important;
+  }
+  .top-site-outer:hover { background: transparent !important; }
+  .top-site-outer .title { color: #9A9AA6 !important; }
+  .top-site-outer:hover .title { color: #ECECF1 !important; }
+
+  /* cards (stories, widgets) and menus */
+  .ds-card, .card-outer, .card, .card-context, .ds-card-grid .ds-card,
+  .weather, .lists-widget, .focus-timer {
+    background-color: rgba(255, 255, 255, 0.04) !important;
+    border: 1px solid rgba(255, 255, 255, 0.07) !important;
+    border-radius: 16px !important;
+    box-shadow: none !important;
+  }
+  .context-menu {
+    background-color: rgba(17, 17, 21, 0.94) !important;
+    border: 1px solid rgba(255, 255, 255, 0.085) !important;
+    border-radius: 14px !important;
+    backdrop-filter: blur(24px) !important;
+  }
+  .context-menu > ul > li > button:hover { background-color: #F21D43 !important; color: #fff !important; }
+  .personalize-button, .icon-settings, .wallpaper-input:checked {
+    border-radius: 12px !important;
+  }
+}
+
+/* about:blank in dark, so new windows don't flash white */
+@-moz-document url("about:blank") {
+  html, body { background-color: #0b0b0e !important; }
+}
+
+/* ── Firefox's own pages: settings, add-ons, about:* ─────────────────── */
+@-moz-document url-prefix("about:preferences"), url-prefix("about:addons"),
+               url-prefix("about:config"), url-prefix("about:profiles"),
+               url-prefix("about:downloads"), url-prefix("about:logins"),
+               url-prefix("about:protections"), url-prefix("about:support"),
+               url-prefix("about:settings"), url-prefix("about:certerror"),
+               url-prefix("about:neterror"), url-prefix("about:debugging"),
+               url-prefix("about:sessionrestore"), url-prefix("about:welcome") {
+  :root {
+    --in-content-page-background: #0b0b0e !important;
+    --in-content-page-color: #ECECF1 !important;
+    --in-content-box-background: rgba(255, 255, 255, 0.04) !important;
+    --in-content-box-border-color: rgba(255, 255, 255, 0.085) !important;
+    --in-content-item-hover: rgba(255, 255, 255, 0.07) !important;
+    --in-content-item-selected: rgba(242, 29, 67, 0.25) !important;
+    --in-content-primary-button-background: #F21D43 !important;
+    --in-content-primary-button-background-hover: #ff3358 !important;
+    --in-content-primary-button-background-active: #c8102f !important;
+    --in-content-accent-color: #F21D43 !important;
+    --in-content-link-color: #ff6b86 !important;
+    --in-content-focus-outline-color: #F21D43 !important;
+    --color-accent-primary: #F21D43 !important;
+    --color-accent-primary-hover: #ff3358 !important;
+    --color-accent-primary-active: #c8102f !important;
+    --background-color-canvas: #0b0b0e !important;
+    --background-color-box: rgba(255, 255, 255, 0.04) !important;
+    --border-color-card: rgba(255, 255, 255, 0.085) !important;
+    --link-color: #ff6b86 !important;
+    --link-color-hover: #ff8ca1 !important;
+    --focus-outline-color: #F21D43 !important;
+  }
+  html, body {
+    background-color: #0b0b0e !important;
+    background-image: radial-gradient(900px 500px at 100% 0%, rgba(242, 29, 67, 0.12), transparent 70%) !important;
+    background-attachment: fixed !important;
+  }
+  .card, .addon-card, moz-card, .info-box-container, groupbox {
+    border-radius: 14px !important;
+  }
+  .category[selected], .category:is([selected], .selected) {
+    color: #ff5c78 !important;
   }
 }

@@ -1,83 +1,312 @@
-/* Frost / Obsidian Glass for Firefox.
-   Black glass toolbars, rounded tabs with a red underline on the active tab,
-   a rounded address bar that glows red when focused. Delete this file (and
-   the matching line in user.js) to go back. */
+/* Frost / Obsidian Glass for Firefox: crimson glass.
+
+   Obsidian with a crimson glow behind everything, frosted glass pills for
+   tabs, the address bar and buttons, the page floating in a rounded card,
+   and panels and menus on dark glass. The active tab, focus and highlights
+   are Frost red #F21D43.
+
+   Works over any Firefox theme, but looks best with the built-in Dark theme
+   (Add-ons > Themes > Dark). Delete this file, userContent.css and the lines
+   in user.js to go back. */
 
 :root {
-  --frost-bg: #0b0b0e;
-  --frost-panel: #121216;
-  --frost-raised: #1c1c22;
-  --frost-border: rgba(255, 255, 255, 0.10);
+  /* palette (palette/frost.toml) */
+  --frost-obsidian: #0b0b0e;
+  --frost-surface: #16161b;
+  --frost-raised: #1e1f24;
   --frost-text: #ECECF1;
+  --frost-bright: #ffffff;
   --frost-muted: #9A9AA6;
-  --frost-accent: #F21D43;
+  --frost-faint: #62626e;
+  --frost-red: #F21D43;
+  --frost-soft: #ff5c78;
+  --frost-link: #ff6b86;
 
-  --lwt-accent-color: var(--frost-bg) !important;
+  /* glass */
+  --glass-fill: rgba(255, 255, 255, 0.045);
+  --glass-hover: rgba(255, 255, 255, 0.08);
+  --glass-press: rgba(255, 255, 255, 0.12);
+  --glass-edge: rgba(255, 255, 255, 0.085);
+  --glass-shine: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --glass-panel: rgba(17, 17, 21, 0.86);
+  --crimson-fill: linear-gradient(180deg, rgba(242, 29, 67, 0.42), rgba(242, 29, 67, 0.20));
+  --crimson-edge: rgba(255, 92, 120, 0.55);
+  --crimson-glow: 0 0 18px rgba(242, 29, 67, 0.38), 0 0 2px rgba(242, 29, 67, 0.6);
+  --frost-radius: 12px;
+
+  /* the window behind everything: obsidian with two crimson glows */
+  /* crimson light across the whole top (where the bars are), brightest on
+     the right, a second pool on the left, and a red-tinted base instead of
+     pure black, so the glass reads as lit glass everywhere */
+  --frost-backdrop:
+    radial-gradient(1100px 220px at 82% 20px, rgba(242, 29, 67, 0.42), transparent 75%),
+    radial-gradient(800px 200px at 12% 10px, rgba(242, 29, 67, 0.26), transparent 75%),
+    radial-gradient(600px 160px at 48% 60px, rgba(255, 92, 120, 0.12), transparent 75%),
+    linear-gradient(100deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 35%,
+                    rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0) 75%),
+    radial-gradient(1400px 700px at 50% 115%, rgba(242, 29, 67, 0.18), transparent 70%),
+    linear-gradient(180deg, #24121a 0%, #160d12 140px, #110b0f 100%);
+
+  /* Firefox's own theme variables */
+  --lwt-accent-color: var(--frost-obsidian) !important;
+  --lwt-accent-color-inactive: var(--frost-obsidian) !important;
   --lwt-text-color: var(--frost-text) !important;
-  --toolbar-bgcolor: var(--frost-bg) !important;
+  --lwt-header-image: none !important;
+  --lwt-additional-images: none !important;
+  --lwt-tab-line-color: transparent !important;
+  --lwt-background-tab-separator-color: transparent !important;
+  --toolbar-bgcolor: transparent !important;
   --toolbar-color: var(--frost-text) !important;
-  --toolbar-field-background-color: var(--frost-panel) !important;
-  --toolbar-field-focus-background-color: var(--frost-raised) !important;
+  --toolbarbutton-icon-fill: var(--frost-text) !important;
+  --toolbarbutton-icon-fill-attention: var(--frost-red) !important;
+  --toolbarbutton-hover-background: var(--glass-hover) !important;
+  --toolbarbutton-active-background: var(--glass-press) !important;
+  --toolbarbutton-border-radius: 10px !important;
+  --toolbar-field-background-color: var(--glass-fill) !important;
+  --toolbar-field-focus-background-color: rgba(18, 18, 22, 0.9) !important;
   --toolbar-field-color: var(--frost-text) !important;
-  --toolbar-field-focus-color: var(--frost-text) !important;
-  --toolbar-field-border-color: var(--frost-border) !important;
-  --toolbar-field-focus-border-color: var(--frost-accent) !important;
-  --focus-outline-color: var(--frost-accent) !important;
-  --tab-selected-bgcolor: var(--frost-raised) !important;
-  --tab-selected-textcolor: #ffffff !important;
+  --toolbar-field-focus-color: var(--frost-bright) !important;
+  --toolbar-field-border-color: var(--glass-edge) !important;
+  --toolbar-field-focus-border-color: var(--frost-red) !important;
+  --chrome-content-separator-color: transparent !important;
+  --focus-outline-color: var(--frost-red) !important;
+  --tab-selected-bgcolor: transparent !important;
+  --tab-selected-textcolor: var(--frost-bright) !important;
+  --tab-hover-background-color: var(--glass-hover) !important;
   --tab-border-radius: 10px !important;
-  --arrowpanel-background: var(--frost-panel) !important;
+  --tab-selected-shadow: none !important;
+  --arrowpanel-background: var(--glass-panel) !important;
   --arrowpanel-color: var(--frost-text) !important;
-  --arrowpanel-border-color: var(--frost-border) !important;
-  --arrowpanel-border-radius: 14px !important;
-  --sidebar-background-color: var(--frost-bg) !important;
-  --urlbarView-highlight-background: var(--frost-accent) !important;
-  --button-primary-bgcolor: var(--frost-accent) !important;
+  --arrowpanel-border-color: var(--glass-edge) !important;
+  --arrowpanel-border-radius: 16px !important;
+  --arrowpanel-dimmed: var(--glass-hover) !important;
+  --arrowpanel-dimmed-further: var(--glass-press) !important;
+  --panel-separator-color: var(--glass-edge) !important;
+  --sidebar-background-color: transparent !important;
+  --sidebar-text-color: var(--frost-text) !important;
+  --sidebar-border-color: transparent !important;
+  --urlbarView-highlight-background: var(--frost-red) !important;
+  --urlbarView-highlight-color: var(--frost-bright) !important;
+  --urlbarView-hover-background: var(--glass-hover) !important;
+  --urlbarView-separator-color: var(--glass-edge) !important;
+  --urlbar-box-bgcolor: var(--glass-fill) !important;
+  --urlbar-box-hover-bgcolor: var(--glass-hover) !important;
+  --urlbar-box-active-bgcolor: var(--glass-press) !important;
+  --button-primary-bgcolor: var(--frost-red) !important;
   --button-primary-hover-bgcolor: #ff3358 !important;
-  --link-color: #ff6b86 !important;
+  --button-primary-active-bgcolor: #c8102f !important;
+  --button-primary-color: var(--frost-bright) !important;
+  --button-background-color: var(--glass-fill) !important;
+  --button-background-color-hover: var(--glass-hover) !important;
+  --button-background-color-active: var(--glass-press) !important;
+  --link-color: var(--frost-link) !important;
+  --color-accent-primary: var(--frost-red) !important;
+  --color-accent-primary-hover: #ff3358 !important;
+  --color-accent-primary-active: #c8102f !important;
+  --identity-btn-hover-background: var(--glass-hover) !important;
+  accent-color: var(--frost-red) !important;
 }
 
-#navigator-toolbox {
-  background: var(--frost-bg) !important;
-  border-bottom: 1px solid var(--frost-border) !important;
-}
-#TabsToolbar, #nav-bar, #PersonalToolbar, #titlebar {
+/* ── the window: one crimson-lit obsidian backdrop under all the bars ───── */
+#main-window, #browser, #tabbrowser-tabbox, #tabbrowser-tabpanels {
   background: transparent !important;
 }
+#main-window {
+  background: var(--frost-backdrop) !important;
+  background-attachment: fixed !important;
+}
+#navigator-toolbox {
+  background: transparent !important;
+  border-bottom: none !important;
+}
+#navigator-toolbox, #titlebar, #TabsToolbar, #nav-bar, #PersonalToolbar,
+#toolbar-menubar, #sidebar-box, #sidebar-main, sidebar-main {
+  background: transparent !important;
+  background-image: none !important;
+  border: none !important;
+  box-shadow: none !important;
+}
 
-/* tabs */
+/* ── the page floats in a rounded card with a faint crimson rim ─────────── */
+:root:not([inDOMFullscreen]):not([sizemode="fullscreen"]) #tabbrowser-tabbox {
+  margin: 0 8px 8px !important;
+  border-radius: var(--frost-radius) !important;
+  overflow: clip !important;
+  outline: 1px solid rgba(255, 255, 255, 0.07) !important;
+  box-shadow: 0 0 0 1px rgba(242, 29, 67, 0.10), 0 10px 40px rgba(0, 0, 0, 0.55),
+              0 0 60px rgba(242, 29, 67, 0.06) !important;
+}
+:root:not([inDOMFullscreen]):not([sizemode="fullscreen"]) .browserStack > browser {
+  border-radius: var(--frost-radius) !important;
+}
+:root:not([inDOMFullscreen]):not([sizemode="fullscreen"]) #sidebar-box:not([hidden]) {
+  margin-bottom: 8px !important;
+}
+
+/* ── tabs: glass pills, the selected one crimson glass that glows ───────── */
+#TabsToolbar { padding-inline: 4px !important; }
+.tabbrowser-tab { padding-inline: 2px !important; }
 .tab-background {
   border-radius: 10px !important;
-  margin-block: 5px !important;
+  margin-block: 6px !important;
+  border: 1px solid transparent !important;
+  transition: background 160ms ease, box-shadow 200ms ease, border-color 160ms ease !important;
 }
-.tabbrowser-tab:not([selected]):hover .tab-background {
-  background: rgba(255, 255, 255, 0.06) !important;
+.tabbrowser-tab:not([selected], [visuallyselected], [multiselected]):hover .tab-background {
+  background: var(--glass-hover) !important;
+  border-color: var(--glass-edge) !important;
 }
-.tab-background[selected] {
-  background: var(--frost-raised) !important;
-  box-shadow: inset 0 -2px 0 var(--frost-accent), 0 0 0 1px var(--frost-border) !important;
+.tabbrowser-tab:is([selected], [visuallyselected]) .tab-background {
+  background: var(--crimson-fill) !important;
+  border-color: var(--crimson-edge) !important;
+  box-shadow: var(--crimson-glow), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+  outline: none !important;
 }
-.tabbrowser-tab:not([selected]) .tab-label { color: var(--frost-muted) !important; }
-.tab-throbber[busy]::before, .tab-icon-overlay[soundplaying] { fill: var(--frost-accent) !important; }
+.tabbrowser-tab[multiselected]:not([selected]) .tab-background {
+  background: rgba(242, 29, 67, 0.12) !important;
+  border-color: rgba(242, 29, 67, 0.35) !important;
+}
+.tab-label { color: var(--frost-muted) !important; }
+.tabbrowser-tab:is([selected], [visuallyselected]) .tab-label {
+  color: var(--frost-bright) !important;
+  font-weight: 600 !important;
+}
+.tabbrowser-tab:hover .tab-label { color: var(--frost-text) !important; }
+.tab-close-button { border-radius: 7px !important; }
+.tab-close-button:hover { background: rgba(255, 255, 255, 0.14) !important; }
+.tab-throbber[busy]::before { fill: var(--frost-red) !important; }
+.tab-icon-overlay[soundplaying], .tab-icon-overlay[muted] { fill: var(--frost-soft) !important; }
+.tabbrowser-tab[attention] .tab-content,
+.tabbrowser-tab[titlechanged] .tab-content {
+  background-image: radial-gradient(circle, var(--frost-red) 2px, transparent 3px) !important;
+  background-position: center bottom 3px !important;
+  background-size: 6px 6px !important;
+  background-repeat: no-repeat !important;
+}
+.tabbrowser-tab::after, .tabbrowser-tab::before { display: none !important; } /* separators */
+.tab-line, .tab-context-line { display: none !important; }
+#tabs-newtab-button .toolbarbutton-icon,
+#new-tab-button .toolbarbutton-icon { border-radius: 9px !important; }
+#tabbrowser-tabs[haspinnedtabs]:not([positionpinnedtabs]) > #tabbrowser-arrowscrollbox > .tabbrowser-tab[first-visible-unpinned-tab] {
+  margin-inline-start: 4px !important;
+}
 
-/* address bar */
-#urlbar-background {
-  border-radius: 12px !important;
-  border: 1px solid var(--frost-border) !important;
-}
-#urlbar[focused] > #urlbar-background {
-  border-color: var(--frost-accent) !important;
-  box-shadow: 0 0 0 1px var(--frost-accent), 0 0 14px rgba(242, 29, 67, 0.25) !important;
-}
+/* vertical tabs (sidebar): the same pills */
+#vertical-tabs .tab-background { margin-block: 2px !important; }
 
-/* menus and popups */
+/* ── toolbar buttons ─────────────────────────────────────────────────── */
+#nav-bar { padding-block: 2px 6px !important; }
+toolbarbutton:is([open], [checked]) > .toolbarbutton-icon,
+toolbarbutton:is([open], [checked]) > .toolbarbutton-badge-stack {
+  background: rgba(242, 29, 67, 0.22) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 92, 120, 0.4) !important;
+}
+#PanelUI-menu-button .toolbarbutton-badge-stack { border-radius: 10px !important; }
+.toolbarbutton-badge { background-color: var(--frost-red) !important; color: #fff !important; }
+#downloads-button[attention="success"] .toolbarbutton-icon,
+#downloads-indicator-progress-inner { fill: var(--frost-red) !important; }
+#downloads-indicator-progress-outer { border-color: var(--frost-red) !important; }
+
+/* ── address bar: a frosted pill that turns crimson when focused ──────── */
+#urlbar-background, .urlbar-background {
+  border-radius: 14px !important;
+  background: var(--glass-fill) !important;
+  border: 1px solid var(--glass-edge) !important;
+  box-shadow: var(--glass-shine) !important;
+}
+#urlbar:not([focused]):hover > #urlbar-background,
+#urlbar:not([focused]):hover > .urlbar-background {
+  background: var(--glass-hover) !important;
+}
+#urlbar[focused] > #urlbar-background, #urlbar[focused] > .urlbar-background {
+  border-color: var(--frost-red) !important;
+  box-shadow: 0 0 0 1px var(--frost-red), 0 0 22px rgba(242, 29, 67, 0.32) !important;
+  outline: none !important;
+}
+/* the open dropdown: dark frosted glass over the page */
+#urlbar[open] > #urlbar-background, #urlbar[open] > .urlbar-background {
+  background: rgba(14, 14, 18, 0.80) !important;
+  backdrop-filter: blur(28px) saturate(1.5) !important;
+  box-shadow: 0 0 0 1px var(--crimson-edge), 0 18px 50px rgba(0, 0, 0, 0.6),
+              0 0 30px rgba(242, 29, 67, 0.22) !important;
+}
+.urlbarView-row { border-radius: 10px !important; }
+.urlbarView-row[selected] {
+  background: var(--crimson-fill) !important;
+  box-shadow: inset 0 0 0 1px var(--crimson-edge) !important;
+}
+.urlbarView-row[selected] .urlbarView-title,
+.urlbarView-row[selected] .urlbarView-url,
+.urlbarView-row[selected] .urlbarView-action { color: #fff !important; }
+.urlbarView-url, .urlbarView-action { color: var(--frost-link) !important; }
+.search-one-offs .searchbar-engine-one-off-item { border-radius: 8px !important; }
+#identity-box, #tracking-protection-icon-container, .urlbar-page-action,
+#urlbar-zoom-button, #identity-permission-box {
+  border-radius: 9px !important;
+}
+#urlbar-zoom-button { background: rgba(242, 29, 67, 0.2) !important; color: #fff !important; }
+#identity-icon, #tracking-protection-icon-box image { fill-opacity: 0.85 !important; }
+
+/* ── bookmarks bar ───────────────────────────────────────────────────── */
+#PersonalToolbar { padding-bottom: 4px !important; }
+#PersonalToolbar toolbarbutton.bookmark-item { border-radius: 8px !important; color: var(--frost-muted) !important; }
+#PersonalToolbar toolbarbutton.bookmark-item:hover { color: var(--frost-text) !important; }
+
+/* ── panels and menus: dark glass, crimson for the hovered item ───────── */
 menupopup, panel {
-  --panel-background: var(--frost-panel) !important;
+  --panel-background: var(--glass-panel) !important;
   --panel-color: var(--frost-text) !important;
-  --panel-border-color: var(--frost-border) !important;
-  --panel-border-radius: 12px !important;
+  --panel-border-color: var(--glass-edge) !important;
+  --panel-border-radius: 14px !important;
+  --panel-shadow: 0 16px 48px rgba(0, 0, 0, 0.6), 0 0 24px rgba(242, 29, 67, 0.10) !important;
 }
+menupopup > menu, menupopup > menuitem { border-radius: 8px !important; margin-inline: 4px !important; }
 menuitem[_moz-menuactive], menu[_moz-menuactive] {
-  background-color: var(--frost-accent) !important;
-  color: #ffffff !important;
+  background: var(--crimson-fill) !important;
+  color: var(--frost-bright) !important;
 }
+menuitem[disabled][_moz-menuactive] { background: var(--glass-hover) !important; }
+.subviewbutton, .toolbaritem-combined-buttons > .subviewbutton { border-radius: 8px !important; }
+.subviewbutton:not([disabled]):hover, .subviewbutton[_moz-menuactive] {
+  background: var(--glass-hover) !important;
+}
+.panel-header, .panel-footer { background: transparent !important; }
+.panel-subview-body, .panel-subview-footer { background: transparent !important; }
+#appMenu-fxa-label2, #fxa-manage-account-button { border-radius: 10px !important; }
+tooltip, #tabbrowser-tab-tooltip {
+  background: rgba(17, 17, 21, 0.95) !important;
+  color: var(--frost-text) !important;
+  border: 1px solid var(--glass-edge) !important;
+  border-radius: 8px !important;
+  appearance: none !important;
+}
+
+/* ── find bar, notifications, sidebar ────────────────────────────────── */
+findbar {
+  background: transparent !important;
+  border-top: none !important;
+  margin: 0 8px 6px !important;
+}
+.findbar-textbox {
+  background: var(--glass-fill) !important;
+  border: 1px solid var(--glass-edge) !important;
+  border-radius: 10px !important;
+  color: var(--frost-text) !important;
+}
+.findbar-textbox:focus { border-color: var(--frost-red) !important; outline: none !important; }
+.findbar-highlight[checked] { background: rgba(242, 29, 67, 0.22) !important; }
+notification-message, .notificationbox-stack notification-message {
+  border-radius: 12px !important;
+  margin: 4px 8px !important;
+  background: var(--glass-panel) !important;
+  color: var(--frost-text) !important;
+  border: 1px solid var(--glass-edge) !important;
+}
+#sidebar-box { color: var(--frost-text) !important; }
+#sidebar, #sidebar-header { background: transparent !important; }
+#sidebar-splitter { border: none !important; background: transparent !important; width: 6px !important; }
+sidebar-main { --tab-selected-bgcolor: transparent !important; }
+
+/* ── scrollbars and selection in the chrome ──────────────────────────── */
+:root { scrollbar-color: rgba(242, 29, 67, 0.6) transparent !important; }
+::selection { background: rgba(242, 29, 67, 0.55) !important; color: #fff !important; }

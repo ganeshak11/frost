@@ -44,25 +44,70 @@ background_opacity    {P.opacity}
 background_blur       {P.blur}
 foreground            {P.text}
 
+# cursor: a thin red beam that leaves a short red comet when it jumps
 cursor                {P.red}
 cursor_text_color     {P.obsidian}
+cursor_shape          beam
+cursor_beam_thickness 1.8
+cursor_blink_interval 0.6 ease-in-out
+cursor_stop_blinking_after 15
+cursor_trail          3
+cursor_trail_decay    0.08 0.35
+cursor_trail_start_threshold 3
+cursor_trail_color    {P.red}
+
 selection_foreground  {P.bright}
 selection_background  {P.deep}
 url_color             {P.link}
 url_style             curly
+show_hyperlink_targets yes
 
-# tabs: red pill for the active tab
-tab_bar_style         fade
+# search marks (kitty's mark1..3) in the accent family
+mark1_foreground      {P.obsidian}
+mark1_background      {P.red}
+mark2_foreground      {P.obsidian}
+mark2_background      {P.warn}
+mark3_foreground      {P.obsidian}
+mark3_background      {P.info}
+
+# tabs: round pills, the active one solid Frost red (like the bar's island)
+tab_bar_edge          bottom
+tab_bar_style         powerline
+tab_powerline_style   round
+tab_bar_min_tabs      1
+tab_bar_margin_width  6
+tab_bar_margin_height 4 4
 tab_bar_background    {P.obsidian}
 active_tab_foreground   {P.bright}
 active_tab_background   {P.red}
 active_tab_font_style   bold
 inactive_tab_foreground {P.muted}
 inactive_tab_background {P.surface}
-tab_title_template    " {{index}}: {{title}} "
+inactive_tab_font_style normal
+tab_activity_symbol   "● "
+bell_on_tab           "󰂞 "
+tab_title_max_length  32
+tab_title_template    " {{bell_symbol}}{{activity_symbol}}{{index}}  {{title}} "
 
+# splits: hairlines, red on the focused one; unfocused text dimmed a little
+draw_minimal_borders  yes
+window_border_width   1pt
 active_border_color   {P.red}
 inactive_border_color {P.line}
+bell_border_color     {P.warn}
+inactive_text_alpha   0.78
+window_padding_width  10 14
+
+# a thin red scrollbar that only shows while you are scrolled back
+scrollbar             scrolled
+scrollbar_interactive yes
+scrollbar_width       0.4
+scrollbar_hover_width 0.8
+scrollbar_radius      0.4
+scrollbar_gap         0.2
+scrollbar_handle_color {P.red}
+scrollbar_handle_opacity 0.7
+scrollbar_track_opacity 0
 
 # palette tuned to the red accent
 {names}
@@ -106,6 +151,204 @@ WallpaperFlipType=NoFlip
 WallpaperOpacity=1
 """)
     write("konsole/Frost.colorscheme", "".join(out))
+
+    # Konsole's own tab bar (standalone Konsole only; Yakuake draws its tabs
+    # from the skin below): flat pills, the current one solid red.
+    write("konsole/frost-tabs.css", f"""/* Frost tabs for Konsole ({HEAD}) */
+QTabBar {{ background: {P.obsidian}; }}
+QTabBar::tab {{
+    background: {P.surface}; color: {P.muted};
+    border: none; border-radius: 9px;
+    padding: 4px 14px; margin: 4px 2px;
+    min-width: 6em;
+}}
+QTabBar::tab:hover:!selected {{ background: {P.raised}; color: {P.text}; }}
+QTabBar::tab:selected {{ background: {P.red}; color: {P.bright}; font-weight: bold; }}
+QTabBar::close-button {{ subcontrol-position: right; }}
+""")
+    yakuake_skin()
+
+
+# ── Yakuake skin ─────────────────────────────────────────────────────────────
+def yakuake_skin():
+    """A Frost skin for Yakuake: an obsidian tab strip with round pills (the
+    current tab solid Frost red), and a quiet bottom bar whose buttons light up
+    like Quick Controls bubbles."""
+    TH, BH = 26, 30          # tab strip and bottom bar heights (px)
+
+    def svg(w, h, body):
+        return f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">{body}</svg>\n'
+
+    def rect(x, y, w, h, c, extra=""):
+        return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{c}" {extra}/>'
+
+    def glyph(kind, c, cx, cy, s=1.0):
+        st = f'stroke="{c}" stroke-width="{1.6 * s:.2f}" stroke-linecap="round" fill="none"'
+        if kind == "plus":
+            return f'<path d="M{cx - 5 * s} {cy}H{cx + 5 * s}M{cx} {cy - 5 * s}V{cy + 5 * s}" {st}/>'
+        if kind == "x":
+            return f'<path d="M{cx - 4 * s} {cy - 4 * s}L{cx + 4 * s} {cy + 4 * s}M{cx + 4 * s} {cy - 4 * s}L{cx - 4 * s} {cy + 4 * s}" {st}/>'
+        if kind == "menu":
+            return f'<path d="M{cx - 5} {cy - 4}H{cx + 5}M{cx - 5} {cy}H{cx + 5}M{cx - 5} {cy + 4}H{cx + 5}" {st}/>'
+        if kind == "pin":    # "keep open": a push pin
+            return (f'<path d="M{cx - 3.5} {cy - 6}H{cx + 3.5}M{cx - 2.5} {cy - 6}V{cy - 1}L{cx - 4.5} {cy + 1.5}H{cx + 4.5}'
+                    f'L{cx + 2.5} {cy - 1}V{cy - 6}M{cx} {cy + 1.5}V{cy + 6.5}" {st} stroke-linejoin="round"/>')
+        if kind == "lock":
+            return (f'<rect x="{cx - 4}" y="{cy - 1}" width="8" height="6" rx="1.5" fill="{c}"/>'
+                    f'<path d="M{cx - 2.5} {cy - 1}V{cy - 3}A2.5 2.5 0 0 1 {cx + 2.5} {cy - 3}V{cy - 1}" {st}/>')
+
+    def bubble(kind, size, fg, bg=None, r=10):
+        c = size / 2
+        body = rect(0, 0, size, size, P.obsidian)
+        if bg:
+            body += f'<circle cx="{c}" cy="{c}" r="{r}" fill="{bg}"/>'
+        return svg(size, size, body + glyph(kind, fg, c, c))
+
+    # tabs: a pill is left cap + stretched middle + right cap
+    py, ph = 4, TH - 8                 # pill top and height
+    rr = ph / 2
+
+    def caps(fill):
+        left = svg(rr, TH, rect(0, 0, rr, TH, P.obsidian) +
+                   f'<path d="M{rr} {py}A{rr} {rr} 0 0 0 {rr} {py + ph}Z" fill="{fill}"/>')
+        mid = svg(1, TH, rect(0, 0, 1, TH, P.obsidian) + rect(0, py, 1, ph, fill))
+        right = svg(rr, TH, rect(0, 0, rr, TH, P.obsidian) +
+                    f'<path d="M0 {py}A{rr} {rr} 0 0 1 0 {py + ph}Z" fill="{fill}"/>')
+        return left, mid, right
+
+    sel, unsel = caps(P.red), caps(P.surface)
+    strip = svg(1, TH, rect(0, 0, 1, TH, P.obsidian))
+    files = {
+        "tabs/selected_left.svg": sel[0], "tabs/selected_back.svg": sel[1], "tabs/selected_right.svg": sel[2],
+        "tabs/unselected_left.svg": unsel[0], "tabs/unselected_back.svg": unsel[1], "tabs/unselected_right.svg": unsel[2],
+        "tabs/separator.svg": svg(4, TH, rect(0, 0, 4, TH, P.obsidian)),
+        "tabs/back_image.svg": strip, "tabs/left_corner.svg": strip, "tabs/right_corner.svg": strip,
+        "tabs/add_up.svg": bubble("plus", TH, P.muted),
+        "tabs/add_down.svg": bubble("plus", TH, P.bright, P.raised, 10),
+        "tabs/close_up.svg": bubble("x", TH, P.muted),
+        "tabs/close_down.svg": bubble("x", TH, P.bright, P.red, 10),
+        "tabs/lock.svg": svg(16, 16, glyph("lock", P.muted, 8, 9)),
+    }
+
+    # bottom bar: obsidian with a hairline on top and rounded bottom corners
+    R = 12
+    bar = rect(0, 0, 1, BH, P.obsidian) + rect(0, 0, 1, 1, P.line)
+    files["title/back.svg"] = svg(1, BH, bar)
+    files["title/left.svg"] = svg(R, BH, f'<path d="M0 0H{R}V{BH}H{R}A{R} {R} 0 0 1 0 {BH - R}Z" fill="{P.obsidian}"/>'
+                                  + rect(0, 0, R, 1, P.line))
+    files["title/right.svg"] = svg(R, BH, f'<path d="M0 0H{R}V{BH - R}A{R} {R} 0 0 1 0 {BH}Z" fill="{P.obsidian}"/>'
+                                   + rect(0, 0, R, 1, P.line))
+
+    def tbtn(kind, fg, bg=None):
+        c = BH / 2
+        body = rect(0, 0, BH, BH, P.obsidian) + rect(0, 0, BH, 1, P.line)
+        if bg:
+            body += f'<circle cx="{c}" cy="{c + 0.5}" r="10" fill="{bg}"/>'
+        return svg(BH, BH, body + glyph(kind, fg, c, c + 0.5))
+
+    files.update({
+        "title/quit_up.svg": tbtn("x", P.muted), "title/quit_down.svg": tbtn("x", P.bright, P.red),
+        "title/config_up.svg": tbtn("menu", P.muted), "title/config_down.svg": tbtn("menu", P.bright, P.raised),
+        # keep-open: grey when off, a red bubble when on (Quick Controls style)
+        "title/focus_up.svg": tbtn("pin", P.muted), "title/focus_over.svg": tbtn("pin", P.bright, P.raised),
+        "title/focus_down.svg": tbtn("pin", P.bright, P.red),
+        "icon.svg": svg(48, 48, f'<rect width="48" height="48" rx="12" fill="{P.obsidian}"/>'
+                        f'<rect x="8" y="12" width="32" height="8" rx="4" fill="{P.red}"/>'
+                        f'<path d="M12 28l6 4-6 4M22 36h12" stroke="{P.text}" stroke-width="2.5" '
+                        f'stroke-linecap="round" stroke-linejoin="round" fill="none"/>'),
+    })
+    for name, body in files.items():
+        write(f"yakuake/frost/{name}", body)
+
+    r, g, b = rgb(P.bright)
+    mr, mg, mb = rgb(P.muted)
+    lr, lg, lb = rgb(P.red)
+    write("yakuake/frost/tabs.skin", f"""[Description]
+Skin=Frost
+Author=Frost
+Icon=/icon.svg
+
+[Tabs]
+x={TH}
+y=0
+red={r}
+green={g}
+blue={b}
+separator_image=/tabs/separator.svg
+selected_background=/tabs/selected_back.svg
+selected_left_corner=/tabs/selected_left.svg
+selected_right_corner=/tabs/selected_right.svg
+unselected_background=/tabs/unselected_back.svg
+unselected_left_corner=/tabs/unselected_left.svg
+unselected_right_corner=/tabs/unselected_right.svg
+prevent_closing_image=/tabs/lock.svg
+prevent_closing_image_x=2
+prevent_closing_image_y=5
+
+[Background]
+back_image=/tabs/back_image.svg
+left_corner=/tabs/left_corner.svg
+right_corner=/tabs/right_corner.svg
+
+[PlusButton]
+x=0
+y=0
+up_image=/tabs/add_up.svg
+over_image=/tabs/add_down.svg
+down_image=/tabs/add_down.svg
+
+[MinusButton]
+x={TH}
+y=0
+up_image=/tabs/close_up.svg
+over_image=/tabs/close_down.svg
+down_image=/tabs/close_down.svg
+""")
+    write("yakuake/frost/title.skin", f"""[Description]
+Skin=Frost
+Author=Frost
+Icon=/icon.svg
+
+[Border]
+red={lr}
+green={lg}
+blue={lb}
+width=1
+
+[Text]
+x=18
+y=19
+red={mr}
+green={mg}
+blue={mb}
+text=
+
+[Background]
+back_image=/title/back.svg
+left_corner=/title/left.svg
+right_corner=/title/right.svg
+
+[FocusButton]
+x={BH * 3 + 14}
+y=0
+up_image=/title/focus_up.svg
+over_image=/title/focus_over.svg
+down_image=/title/focus_down.svg
+
+[ConfigButton]
+x={BH * 2 + 10}
+y=0
+up_image=/title/config_up.svg
+over_image=/title/config_down.svg
+down_image=/title/config_down.svg
+
+[QuitButton]
+x={BH + 6}
+y=0
+up_image=/title/quit_up.svg
+over_image=/title/quit_down.svg
+down_image=/title/quit_down.svg
+""")
 
 
 # ── Zellij ───────────────────────────────────────────────────────────────────
