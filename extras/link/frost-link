@@ -298,7 +298,7 @@ def observe_config():
     except OSError:
         return None
     for group, kv in groups.items():
-        if kv.get("plugin") == "org.frost.observe":
+        if kv.get("plugin") in ("org.frost.observe", "org.ivory.observe"):      # whichever mood is on
             conf = groups.get(group + "[Configuration][General]", {})
             if conf.get("token", "").strip():
                 return {"url": (conf.get("url") or "https://analytics.ganeshangadi.online").strip(), "token": conf["token"].strip()}
