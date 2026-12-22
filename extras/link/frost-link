@@ -20,10 +20,23 @@ What travels over it:
   calendar     the phone's upcoming events land in ~/.local/share/frost/link/phone-calendar.json
                (the Agenda card shows them); the Agenda card writes its own events and feeds
                to laptop-calendar.json, which the phone puts in a local "Laptop" calendar.
+  fortis       GET /fortis: a read-only summary of this laptop's Fortis services for the phone's
+               home screen (vault locked or not, paired devices, CPU/memory/disk, the last backup).
+               Gathered here, from fortis-agent's loopback API and systemd, so the phone needs
+               no Fortis keys of its own. Never secrets: no vault entries, no tokens.
+  observe      GET /observe/config: the Frost Observe widget's dashboard address and its read-only
+               WIDGET_TOKEN (from this desktop's widget settings), so the phone's Prism Hub can
+               show the same numbers without the token being typed again. Only Observe's
+               read-only widget token; nothing else from the config.
+  ota          GET /ota and /ota/<file>: Prism's over-the-air updates. Prism's tools/ota.sh puts
+               signed APKs and a manifest in ~/.local/share/prism/ota; the phone's Prism Hub
+               reads the manifest when it syncs, and installs newer builds (it checks they are
+               signed with Prism's key). Only files the manifest lists are served.
 The phone always calls the laptop (Android can't keep a server running), every few
 minutes and whenever Frost opens. If the laptop is off, the phone catches up later.
 """
 import hashlib
+import urllib.request
 import json
 import os
 import re
@@ -40,9 +53,11 @@ DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 NOTES = DATA / "frost-notes"
 SCREEN = DATA / "frost/screentime"
 LINK = DATA / "frost/link"
+OTA = DATA / "prism/ota"
+PLASMA = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-VERSION = 1
+VERSION = 3
 
 
 def sh(*cmd, timeout=3):
@@ -132,12 +147,164 @@ def screentime_total(day):
         return 0
 
 
-def laptop_status():
-    return {"host": socket.gethostname(), "battery": battery(), "media": media(),
-            "screentime_today": screentime_total(time.strftime("%Y-%m-%d")), "at": int(time.time())}
+def uptime():
+    try:
+        return int(float(Path("/proc/uptime").read_text().split()[0]))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+_ts = {"json": None, "at": 0}
+
+
+def tailscale_status():
+    if _ts["json"] is None or time.time() - _ts["at"] > 30:
+        try:
+            _ts["json"] = json.loads(sh("tailscale", "status", "--json", timeout=5))
+        except ValueError:
+            _ts["json"] = {}
+        _ts["at"] = time.time()
+    return _ts["json"] or {}
+
+
+def peer_path(ip):
+    """How the asking device reaches this laptop: "direct", "relay" (through a DERP server) or "local"."""
+    if ip in ("127.0.0.1", "::1"):
+        return {"kind": "local"}
+    for peer in (tailscale_status().get("Peer") or {}).values():
+        if ip in (peer.get("TailscaleIPs") or []):
+            if peer.get("CurAddr"):
+                return {"kind": "direct"}
+            return {"kind": "relay", "relay": peer.get("Relay") or ""}
+    return {"kind": "unknown"}
+
+
+def laptop_status(peer=None):
+    out = {"host": socket.gethostname(), "battery": battery(), "media": media(),
+           "screentime_today": screentime_total(time.strftime("%Y-%m-%d")), "at": int(time.time()),
+           "uptime": uptime()}
+    if peer:
+        out["path"] = peer_path(peer)
+    return out
+
+
+# ---------- Fortis, as the phone's home screen shows it ----------
+AGENT = "http://127.0.0.1:8023/api/v1"
+AGENT_TOKEN = Path.home() / ".config/fortis/agent.token"
+_fortis = {"data": None, "at": 0}
+_fortis_lock = threading.Lock()
+
+
+def agent_get(path):
+    """fortis-agent's loopback API (bearer token); None if it isn't running or says no."""
+    try:
+        token = AGENT_TOKEN.read_text().strip()
+        req = urllib.request.Request(AGENT + path, headers={"Authorization": "Bearer " + token})
+        with urllib.request.urlopen(req, timeout=2) as r:
+            return json.loads(r.read())
+    except (OSError, ValueError):
+        return None
+
+
+def systemd_show(unit, *props):
+    out = {}
+    for line in sh("systemctl", "--user", "show", unit, "--timestamp=unix", *[f"--property={p}" for p in props]).splitlines():
+        k, _, v = line.partition("=")
+        out[k] = v
+    return out
+
+
+def unix(v):
+    """systemd's "@1797845603" -> 1797845603; empty or "n/a" -> None."""
+    try:
+        return int(v.lstrip("@")) if v and v.startswith("@") else None
+    except ValueError:
+        return None
+
+
+def backup_status():
+    svc = systemd_show("fortis-backup.service", "ActiveState", "Result", "ExecMainStatus",
+                       "ExecMainStartTimestamp", "ExecMainExitTimestamp", "LoadState")
+    if svc.get("LoadState") not in ("loaded",):
+        return None
+    timer = systemd_show("fortis-backup.timer", "NextElapseUSecRealtime")
+    journal = sh("journalctl", "--user", "-u", "fortis-backup.service", "-o", "short-unix",
+                 "--no-pager", "-n", "3000", timeout=5).splitlines()
+    last_success = None
+    for line in reversed(journal):
+        if "Finished fortis-backup.service" in line:
+            try:
+                last_success = int(float(line.split()[0]))
+            except (ValueError, IndexError):
+                pass
+            break
+    # the script's own last lines (it logs "[date] Starting …" for each phase)
+    tail = [l.split(": ", 1)[1] for l in journal if "fortis-backup.sh[" in l and ": " in l][-8:]
+    running = svc.get("ActiveState") in ("activating", "active", "reloading")
+    try:
+        code = int(svc.get("ExecMainStatus") or 0)
+    except ValueError:
+        code = 0
+    return {"running": running,
+            "result": svc.get("Result") or None,          # "success", "exit-code", …
+            "exit_status": code,
+            "last_run": unix(svc.get("ExecMainStartTimestamp")),
+            "last_end": unix(svc.get("ExecMainExitTimestamp")),
+            "last_success": last_success,
+            "next_run": unix(timer.get("NextElapseUSecRealtime")),
+            "log": tail}
+
+
+def fortis_summary():
+    """Cached 30 s; each part is null when its source doesn't answer, never an error."""
+    with _fortis_lock:
+        if _fortis["data"] is not None and time.time() - _fortis["at"] < 30:
+            return _fortis["data"]
+        vault = agent_get("/vault/status")
+        telemetry = agent_get("/telemetry")
+        devices = agent_get("/devices")
+        agent = None
+        if vault is not None or telemetry is not None:
+            agent = {"online": True, "telemetry": telemetry}
+            if isinstance(devices, list):
+                agent["devices"] = {
+                    "paired": len(devices),
+                    "online": sum(1 for d in devices if d.get("online")),
+                    "names": [d.get("name") for d in devices if d.get("online")],
+                }
+        else:
+            agent = {"online": False}
+        try:
+            backup = backup_status()
+        except Exception:   # a summary must never take the link down
+            backup = None
+        data = {"at": int(time.time()), "agent": agent, "vault": vault, "backup": backup}
+        _fortis["data"], _fortis["at"] = data, time.time()
+        return data
 
 
 # ---------- notes ----------
+def observe_config():
+    """The Frost Observe widget's address and token, read from Plasma's applet settings."""
+    groups, cur = {}, None
+    try:
+        for line in PLASMA.read_text().splitlines():
+            if line.startswith("["):
+                cur = line.strip()
+                groups.setdefault(cur, {})
+            elif cur and "=" in line:
+                k, v = line.split("=", 1)
+                groups[cur][k] = v
+    except OSError:
+        return None
+    for group, kv in groups.items():
+        if kv.get("plugin") == "org.frost.observe":
+            conf = groups.get(group + "[Configuration][General]", {})
+            if conf.get("token", "").strip():
+                return {"url": (conf.get("url") or "https://analytics.ganeshangadi.online").strip(), "token": conf["token"].strip()}
+    return None
+
+
 def note_index():
     NOTES.mkdir(parents=True, exist_ok=True)
     out = {}
@@ -177,6 +344,22 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def send_ota(self, name):
+        try:
+            listed = {a["file"] for a in json.loads((OTA / "manifest.json").read_text())["apps"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            listed = set()
+        f = OTA / name
+        if not ID_RE.match(name) or name not in listed or not f.is_file():
+            return self.reply(404, {"error": "no such update"})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.android.package-archive")
+        self.send_header("Content-Length", str(f.stat().st_size))
+        self.end_headers()
+        with f.open("rb") as src:
+            while chunk := src.read(1 << 16):
+                self.wfile.write(chunk)
+
     def note_id(self, path):
         nid = path[len("/notes/"):]
         return nid if ID_RE.match(nid) and nid not in (".", "..") else None
@@ -188,7 +371,17 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/hello":
             return self.reply(200, {"name": "frost-link", "version": VERSION, "host": socket.gethostname()})
         if p == "/laptop":
-            return self.reply(200, laptop_status())
+            return self.reply(200, laptop_status(self.client_address[0]))
+        if p == "/fortis":
+            return self.reply(200, fortis_summary())
+        if p == "/observe/config":
+            c = observe_config()
+            return self.reply(200, c) if c else self.reply(404, {"error": "the Observe widget has no token"})
+        if p == "/ota":
+            f = OTA / "manifest.json"
+            return self.reply(200, f.read_bytes()) if f.exists() else self.reply(404, {"error": "no updates published"})
+        if p.startswith("/ota/"):
+            return self.send_ota(p[len("/ota/"):])
         if p == "/phone":
             f = LINK / "phone.json"
             return self.reply(200, f.read_bytes() if f.exists() else b"{}")
