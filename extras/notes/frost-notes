@@ -778,6 +778,8 @@ class Notes(QWidget):
     def on_text(self):
         if self.loading:
             return
+        if self.cur is None:                            # never type into nothing
+            self.cur = self.store.new_id()
         self.dirty = True
         self.set_status("Saving…")
         self.timer.start()
@@ -807,11 +809,12 @@ class Notes(QWidget):
                     c.setPosition(min(pos, len(disk)))
                     self.edit.setTextCursor(c)
                     self.loading = False
-            else:                       # deleted on the other device
+            elif self.edit.toPlainText().strip():       # it was saved and is gone: deleted on the other device
                 self.loading = True
                 self.edit.setPlainText("")
                 self.loading = False
-                self.cur = None
+                self.cur = self.store.new_id()          # what you type next is a new note
+            # (a new, still empty note has no file yet: that is not a deleted one)
         self.refresh_list()
 
     def set_status(self, s):

@@ -30,8 +30,8 @@ fi
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.config/autostart
 ln -sf "$HERE/frost-notes" ~/.local/bin/frost-notes
 cp "$HERE/frost-notes.desktop" ~/.local/share/applications/frost-notes.desktop
-sed 's/^Exec=.*/Exec=frost-notes daemon/; /GlobalAccel/d; s/^NoDisplay.*//; $a X-GNOME-Autostart-enabled=true\nNoDisplay=true' \
-  "$HERE/frost-notes.desktop" > ~/.config/autostart/frost-notes.desktop
+sed "s|^Exec=.*|Exec=$HOME/.local/bin/frost-notes daemon|" "$HERE/frost-notes.desktop" | sed ' /GlobalAccel/d; s/^NoDisplay.*//; $a X-GNOME-Autostart-enabled=true\nNoDisplay=true' \
+  > ~/.config/autostart/frost-notes.desktop   # (the full path: at login the search path does not have ~/.local/bin yet)
 
 # KWin window rule: centred, above other windows, not in the taskbar, and allowed to take focus
 # when the shortcut shows it (otherwise Wayland's focus-stealing prevention keeps typing elsewhere)
