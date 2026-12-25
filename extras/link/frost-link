@@ -32,6 +32,9 @@ What travels over it:
                signed APKs and a manifest in ~/.local/share/prism/ota; the phone's Prism Hub
                reads the manifest when it syncs, and installs newer builds (it checks they are
                signed with Prism's key). Only files the manifest lists are served.
+  actions      POST /laptop/do/<action>, from the phone's home screen: backup (starts fortis-backup.service),
+               ring (a sound, to find the laptop), lock (the screen), clipboard (the text sent along).
+               Only these four; nothing the phone sends is ever run as a command.
 The phone always calls the laptop (Android can't keep a server running), every few
 minutes and whenever Frost opens. If the laptop is off, the phone catches up later.
 """
@@ -57,7 +60,7 @@ OTA = DATA / "prism/ota"
 PLASMA = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-VERSION = 3
+VERSION = 4
 
 
 def sh(*cmd, timeout=3):
@@ -240,19 +243,89 @@ def backup_status():
             break
     # the script's own last lines (it logs "[date] Starting …" for each phase)
     tail = [l.split(": ", 1)[1] for l in journal if "fortis-backup.sh[" in l and ": " in l][-8:]
+    # what the last run missed, in the script's own words ("✖ frost (Directory not found)"); retries don't count
+    problems = []
+    for l in journal:
+        t = l.split(": ", 1)[1].strip() if "fortis-backup.sh[" in l and ": " in l else ""
+        if "Backup Started" in t:
+            problems = []
+        elif t.startswith("✖") and not re.search(r" attempt \d", t):
+            problems.append(t.lstrip("✖ ").strip())
     running = svc.get("ActiveState") in ("activating", "active", "reloading")
     try:
         code = int(svc.get("ExecMainStatus") or 0)
     except ValueError:
         code = 0
     return {"running": running,
-            "result": svc.get("Result") or None,          # "success", "exit-code", …
+            # "success", "exit-code", … ("reset-failed" wipes the word, not the exit status)
+            "result": "exit-code" if code and svc.get("Result") == "success" else svc.get("Result") or None,
             "exit_status": code,
             "last_run": unix(svc.get("ExecMainStartTimestamp")),
             "last_end": unix(svc.get("ExecMainExitTimestamp")),
             "last_success": last_success,
             "next_run": unix(timer.get("NextElapseUSecRealtime")),
+            "problems": problems[:12],
             "log": tail}
+
+
+# ---------- actions the phone may ask for ----------
+RING = ("/usr/share/sounds/freedesktop/stereo/phone-incoming-call.oga", "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga",
+        "/usr/share/sounds/oxygen/stereo/phone-incoming-call.ogg", "/usr/share/sounds/freedesktop/stereo/complete.oga")
+_ringing = threading.Lock()
+
+
+def tell(title, text=""):
+    try:
+        subprocess.run(["notify-send", "-a", "Frost Link", "-i", "phone", title, text], timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def ring():
+    """Heard also when the sound is off or low: louder for a few seconds, then as it was."""
+    if not _ringing.acquire(blocking=False):
+        return
+    try:
+        sound = next((f for f in RING if os.path.exists(f)), None)
+        was = re.search(r"([\d.]+)(.*MUTED)?", sh("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"))
+        sh("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0")
+        if was and not 0.7 <= float(was[1]) <= 1:          # loud enough to find, never above 100 %
+            sh("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.7" if float(was[1]) < 0.7 else "1")
+        tell("Your phone is looking for this laptop")
+        end = time.time() + 8
+        while sound and time.time() < end:
+            sh("pw-play", sound, timeout=10)
+        if was:
+            sh("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", was[1])
+            sh("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if was[2] else "0")
+    finally:
+        _ringing.release()
+
+
+def carry_out(action, text):
+    """None when it was done, else why not, in words for the phone's screen."""
+    if action == "ring":
+        threading.Thread(target=ring, daemon=True).start()
+        return None
+    if action == "backup":
+        r = subprocess.run(["systemctl", "--user", "start", "--no-block", "fortis-backup.service"], capture_output=True, text=True, timeout=10)
+        _fortis["data"] = None          # the next summary is a fresh one
+        return None if r.returncode == 0 else "The backup couldn't be started"
+    if action == "lock":
+        # the desktop's own lock first: this may run outside of a login session, where loginctl knows none
+        for cmd in (["qdbus6", "org.freedesktop.ScreenSaver", "/ScreenSaver", "Lock"], ["loginctl", "lock-session"]):
+            if subprocess.run(cmd, capture_output=True, timeout=10).returncode == 0:
+                return None
+        return "The screen couldn't be locked"
+    if action == "clipboard":
+        if not text.strip():
+            return "The clipboard is empty"
+        r = subprocess.run(["qdbus6", "org.kde.klipper", "/klipper", "org.kde.klipper.klipper.setClipboardContents", text], capture_output=True, text=True, timeout=10)
+        if r.returncode:
+            return "The laptop's clipboard didn't answer"
+        tell("Clipboard from your phone", text.strip().replace("\n", " ")[:80])
+        return None
+    return "unknown"
 
 
 def fortis_summary():
@@ -458,12 +531,20 @@ class Handler(BaseHTTPRequestHandler):
                     if DATE_RE.match(day) and isinstance(data, dict):
                         write_atomic(SCREEN / "phone" / f"{day}.json", json.dumps(data, separators=(",", ":")).encode())
                 return self.reply(200, {"ok": True, "days": len(days)})
+            if p.startswith("/laptop/do/"):
+                action = p.rsplit("/", 1)[1]
+                if action in ("ring", "backup", "lock", "clipboard"):
+                    text = self.body().decode("utf-8", "replace")
+                    if len(text) > 100_000:
+                        return self.reply(413, {"error": "That is too much text"})
+                    wrong = carry_out(action, text)
+                    return self.reply(500, {"error": wrong}) if wrong else self.reply(200, {"ok": True})
             if p.startswith("/laptop/media/"):
                 act = p.rsplit("/", 1)[1]
                 if act in ("play-pause", "next", "previous"):
                     sh("playerctl", act)
                     return self.reply(200, {"ok": True})
-        except (ValueError, OSError) as e:
+        except (ValueError, OSError, subprocess.SubprocessError) as e:
             return self.reply(400, {"error": str(e)})
         self.reply(404, {"error": "unknown"})
 
