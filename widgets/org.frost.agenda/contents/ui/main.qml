@@ -1,18 +1,17 @@
-// Your phone's events show here too, and this card's events reach the phone,
-// through Frost Link (extras/link).
-// Calendar & Agenda: Monday-first month grid (today in red, coloured dots on
-// days with events, holidays in red text) and an agenda below that grows with
-// what's coming up. Click a day to see its events; "+" adds an event to the
-// selected day ("09:30 Gym", "Gym", or "05/03/2004 Mom's birthday" for another
-// date), once or repeating weekly / monthly / yearly, tagged birthday /
-// anniversary / important (each has its own colour). Right-click one of your
-// events to delete it (a repeating one goes with all its dates).
-// Calendar feeds (Google "secret iCal address", holidays, fixtures) are set in
-// the widget settings, one per line: "<link> [#colour] [Name] [+Word ...]";
-// +Words keep only events whose title contains one of them. Refreshed every
-// 30 minutes; the last good copy of each feed is saved, so feeds still show
-// offline, and a failed download is retried every minute. Reminders go out as notifications (shown by the Dynamic Island):
-// 10 minutes before and at the start of timed events, at 9:00 for all-day ones.
+// Calendar & Agenda: Monday-first month grid (today in red, coloured dots on days with events,
+// holidays in red text) and, below it, what's coming up: scroll for more, click one to go to its
+// day. Click a day to see its events, double-click it (or "+") to add one, in plain words:
+// "tomorrow 5pm Dentist", "Gym 7am every mon", "05/03/2004 Mom's birthday"; what was understood
+// shows while you type (bus/events.js). Tags: birthday / anniversary / important, each with its
+// own colour. Right-click one of yours, or its ✕, to delete it (a repeating one with all its
+// dates); Undo brings it back.
+// Your phone's events show here too, and this card's reach the phone, through Frost Link (extras/link).
+// Calendar feeds (Google "secret iCal address", holidays, fixtures) are set in the widget
+// settings, one per line: "<link> [#colour] [Name] [+Word ...]"; +Words keep only events whose
+// title contains one of them. Refreshed every 30 minutes and when the connection comes back; the
+// last good copy of each feed is saved, so feeds still show offline. Reminders go out as
+// notifications (shown by the Dynamic Island): 10 minutes before and at the start of timed
+// events, at 9:00 for all-day ones.
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
@@ -20,6 +19,8 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
+import "../../../../../frost/bus"
+import "../../../../../frost/bus/events.js" as Events
 
 PlasmoidItem {
     id: root
@@ -96,44 +97,41 @@ PlasmoidItem {
     property string newRepeat: ""
     property string newKind: ""
     property bool pickedByHand: false
-    function guess(text) {        // "bday" / "birthday" / "anniversary" set repeat and tag for you
+    property var draft: null             // what the typed words mean so far
+    function guess(text) {
+        draft = Events.read(text, new Date(), key(selected) === key(today) ? null : selected)
         if (pickedByHand) return
-        if (/b'?day|birthday/i.test(text)) { newRepeat = "yearly"; newKind = "birthday" }
-        else if (/anniversary/i.test(text)) { newRepeat = "yearly"; newKind = "anniversary" }
-        else { newRepeat = ""; newKind = "" }
+        newRepeat = draft ? draft.repeat : ""; newKind = draft ? draft.kind : ""
     }
-    function addEvent(text) {
-        let s = text.trim(), date = key(selected)
-        let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})\s+/) || s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})\s+/)
-        if (m) {
-            const [y, mo, d] = m[1].length === 4 ? [+m[1], +m[2], +m[3]] : [+m[3], +m[2], +m[1]]   // ISO, or day/month/year
-            const dt = new Date(y, mo - 1, d)
-            if (dt.getMonth() === mo - 1) { date = key(dt); s = s.slice(m[0].length) }
-        }
-        m = s.match(/^(\d{1,2}[:.]\d{2}\s*(?:am|pm)?)?\s*(.+)$/i)
-        if (!m || !m[2]) return
-        let time = "", title = m[2]
-        if (m[1]) {
-            let [h, mi] = m[1].replace(".", ":").replace(/\s*(am|pm)/i, "").split(":").map(Number)
-            const ampm = /am|pm/i.test(m[1])
-            if (/pm/i.test(m[1]) && h < 12) h += 12
-            if (/am/i.test(m[1]) && h === 12) h = 0
-            if (h < 24 && mi < 60 && !(ampm && (h > 23 || +m[1].split(/[:.]/)[0] > 12)))
-                time = String(h).padStart(2, "0") + ":" + String(mi).padStart(2, "0")
-            else title = s                                 // not a real time: it's part of the title
-        }
-        const ev = { id: Date.now().toString(36), date: date, time: time, title: title, repeat: newRepeat, kind: newKind }
+    function addEvent(text, plain) {     // plain: from Spotlight, nothing was chosen by hand
+        const d = Events.read(text, new Date(), plain || key(selected) === key(today) ? null : selected)
+        if (!d) return false
+        const ev = { id: Date.now().toString(36), date: d.date, time: d.time, title: d.title, repeat: plain ? d.repeat : newRepeat, kind: plain ? d.kind : newKind }
         Plasmoid.configuration.events = JSON.stringify(localEvents.concat([ev]))
+        go(dayOf(d.date))
+        return ev
+        }
+    function go(d) { selected = d; shown = new Date(d.getFullYear(), d.getMonth(), 1) }
+    Connections {
+        target: Bus
+        function onAddEvent(text) { const e = root.addEvent(text, true); Bus.banner(e ? { icon: "view-calendar-upcoming-events", title: e.title, value: root.dayName(e.date) + (e.time ? "  " + root.fmtTime(e.time) : "") } : { icon: "dialog-cancel", title: "Couldn't read that as an event", value: "" }) }
+        }
+    function dayName(k) {                // "Today", "Tomorrow", "Fri", "25 Dec"
+        const n = Math.round((dayOf(k) - dayOf(key(today))) / 86400000)
+        return n === 0 ? "Today" : n === 1 ? "Tomorrow" : n > 1 && n < 7 ? Qt.formatDate(dayOf(k), "ddd") : Qt.formatDate(dayOf(k), dayOf(k).getFullYear() === today.getFullYear() ? "d MMM" : "d MMM yyyy")
     }
+    property var removed: null           // the last one deleted, for Undo
+    Timer { id: forget; interval: 8000; onTriggered: root.removed = null }
+    function undo() { if (removed) Plasmoid.configuration.events = JSON.stringify(localEvents.concat([removed])); removed = null }
     function removeEvent(ev) {
-        const date = ev.origDate || ev.date
-        Plasmoid.configuration.events = JSON.stringify(localEvents.filter(e =>
-            ev.id ? e.id !== ev.id : !(e.date === date && e.time === ev.time && e.title === ev.title)))
+        const date = ev.origDate || ev.date, is = (e) => ev.id ? e.id === ev.id : e.date === date && e.time === ev.time && e.title === ev.title
+        const e = localEvents.find(is); if (!e) return
+        removed = e; forget.restart()
+        Plasmoid.configuration.events = JSON.stringify(localEvents.filter(x => x !== e))
     }
     function fmtTime(t) {
         if (!t) return "All day"
-        const [h, m] = t.split(":").map(Number)
-        return (h % 12 || 12) + ":" + String(m).padStart(2, "0") + (h < 12 ? " AM" : " PM")
+        return Bus.hhmm(t)
     }
 
     // ---- iCal feeds -------------------------------------------------------
@@ -287,21 +285,27 @@ PlasmoidItem {
     }
     Timer { interval: 30 * 60000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.syncFeeds(false) }
     Timer { interval: 60000; running: root.feedsFailing.length > 0; repeat: true; onTriggered: root.syncFeeds(true) }
+    Connections { target: Sys; function onOnline() { root.syncFeeds(false); root.fetchPhone() } function onWakeChanged() { root.newDay() } }
     Connections { target: Plasmoid.configuration; function onFeedsChanged() { root.feedsFailing = []; root.syncFeeds(false) } }
     // a new day (also after sleeping through one, or a month): move today, and the
     // selection and month with it when they were on today
-    Timer {
-        interval: 60000; running: true; repeat: true
-        onTriggered: {
+    Timer { interval: 20000; running: true; repeat: true; onTriggered: { root.newDay(); root.minute = Date.now() } }
+    function newDay() {
             const n = new Date()
-            if (root.key(n) === root.key(root.today)) return
-            const wasToday = root.key(root.selected) === root.key(root.today)
-            const wasThisMonth = root.shown.getFullYear() === root.today.getFullYear() && root.shown.getMonth() === root.today.getMonth()
-            root.today = n
-            if (wasToday) root.selected = n
-            if (wasThisMonth) root.shown = new Date(n.getFullYear(), n.getMonth(), 1)
+        if (key(n) === key(today)) return
+        const wasToday = key(selected) === key(today)
+        const wasThisMonth = shown.getFullYear() === today.getFullYear() && shown.getMonth() === today.getMonth()
+        today = n
+        if (wasToday) selected = n
+        if (wasThisMonth) shown = new Date(n.getFullYear(), n.getMonth(), 1)
         }
+    // the very next thing, for the island: {title, at (0 for all day), when}
+    property double minute: Date.now()
+    readonly property var next: {
+        const t = minute, e = upcoming.find(e => !e.time || new Date(e.date + "T" + e.time).getTime() > t - 5 * 60000)
+        return e ? { title: titleOf(e), at: e.time ? new Date(e.date + "T" + e.time).getTime() : 0, when: dayName(e.date) + (e.time ? "  " + fmtTime(e.time) : "") } : null
     }
+    Binding { target: Bus; property: "next"; value: root.next }
 
     // ---- reminders (as notifications, so the Dynamic Island shows them) --------
     // ---- your phone's calendar, through Frost Link (extras/link) ------------------------
@@ -380,6 +384,12 @@ PlasmoidItem {
     }
     Timer { interval: 30000; running: true; repeat: true; onTriggered: root.checkReminders() }   // first check 30 s after start
 
+    // ---- the card: the month as on the phone. Below it, what's next.
+    // No colours: a small mark tells the kinds apart.
+    // the same holiday from two calendars is one line
+    readonly property var coming: { const seen = new Set(); return agenda.filter(e => { const k = e.date + "|" + (e.time || "") + "|" + titleOf(e); return !seen.has(k) && seen.add(k) }).slice(0, 60) }
+
+
     fullRepresentation: GlassCard {
         Layout.minimumWidth: 360; Layout.preferredWidth: 360
         Layout.minimumHeight: 288; Layout.preferredHeight: 288
@@ -414,12 +424,12 @@ PlasmoidItem {
                 columns: 7; rowSpacing: 0; columnSpacing: 0
                 Repeater {
                     model: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-                    Text { text: modelData; color: st.muted; font.pixelSize: 11; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
+                    Text { text: modelData; color: st.muted; font.pixelSize: 11; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true; Layout.preferredWidth: 1 }
                 }
                 Repeater {
                     model: 42
                     Item {
-                        Layout.fillWidth: true; Layout.preferredHeight: 26
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 26
                         readonly property int lead: (root.shown.getDay() + 6) % 7
                         readonly property date day: new Date(root.shown.getFullYear(), root.shown.getMonth(), index - lead + 1)
                         readonly property string k: root.key(day)
@@ -449,7 +459,7 @@ PlasmoidItem {
                             spacing: 2
                             Repeater { model: parent.parent.dots; Rectangle { width: 4; height: 4; radius: 2; color: modelData } }
                         }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.selected = parent.day }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.selected = parent.day; onDoubleClicked: { root.selected = parent.day; addBox.open() } }
                         QQC2.ToolTip.visible: hov.hovered && evs.length > 0
                         QQC2.ToolTip.text: evs.map(e => (e.time ? root.fmtTime(e.time) + "  " : "") + root.titleOf(e)).join("\n")
                         HoverHandler { id: hov }
@@ -467,27 +477,113 @@ PlasmoidItem {
                 }
                 Item { Layout.fillWidth: true }
                 Kirigami.Icon {
-                    source: addBox.visible ? "dialog-cancel" : "list-add"; isMask: true; color: ad.containsMouse ? st.accent : st.muted
+                    source: "list-add"; isMask: true; color: ad.containsMouse ? st.accent : st.muted
                     Layout.preferredWidth: 16; Layout.preferredHeight: 16
                     MouseArea { id: ad; anchors.fill: parent; anchors.margins: -5; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: { addBox.visible = !addBox.visible; if (addBox.visible) { root.pickedByHand = false; root.guess(""); adding.forceActiveFocus() } } }
+                                onClicked: addBox.open() }
                 }
             }
 
-            // ---- add an event: text, then how often and which colour ----------
-            ColumnLayout {
-                id: addBox
-                visible: false
+            // ---- the agenda: whole rows; scroll for the rest --------------------
+            Item {
+                id: list
                 Layout.fillWidth: true
-                spacing: 4
-                function close() { adding.text = ""; visible = false }
-                QQC2.TextField {
-                    id: adding
-                    Layout.fillWidth: true
-                    placeholderText: "09:30 Gym  or  05/03/2004 Mom's bday  (" + Qt.formatDate(root.selected, "d MMM") + ")"
-                    onTextChanged: root.guess(text)
-                    onAccepted: { root.addEvent(text); addBox.close() }
-                    Keys.onEscapePressed: addBox.close()
+                Layout.fillHeight: true
+                readonly property int rowH: 21
+                readonly property bool onToday: root.key(root.selected) === root.key(root.today)
+                Text {
+                    visible: root.coming.length === 0
+                    text: "Nothing planned"
+                    color: st.muted; font.pixelSize: 13
+                }
+                ListView {
+                    id: lv
+                    width: parent.width; height: Math.max(1, Math.floor(parent.height / list.rowH)) * list.rowH
+                    clip: true; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height; snapMode: ListView.SnapToItem
+                    model: root.coming
+                    delegate: Item {
+                        id: ev
+                        required property var modelData
+                        readonly property bool mine: modelData.local === true
+                        width: ListView.view.width; height: list.rowH
+                        HoverHandler { id: over }
+                        TapHandler { onTapped: root.go(root.dayOf(ev.modelData.date)); cursorShape: Qt.PointingHandCursor }
+                        TapHandler { acceptedButtons: Qt.RightButton; enabled: ev.mine; onTapped: root.removeEvent(ev.modelData) }
+                        RowLayout {
+                            anchors.fill: parent; spacing: 8
+                            Rectangle { width: 6; height: 6; radius: 3; color: root.colorOf(ev.modelData) }
+                            Text {
+                                Layout.preferredWidth: 118; elide: Text.ElideRight
+                                readonly property string d: list.onToday && ev.modelData.date !== root.key(root.today) ? root.dayName(ev.modelData.date).replace(root.dayOf(ev.modelData.date) - root.today < 300 * 86400000 ? / \d{4}$/ : /^$/, "") : ""      // (the year only when it is far away)
+                                text: ev.modelData.time ? (d ? d + " " : "") + root.fmtTime(ev.modelData.time) : d || "All day"
+                                color: ev.modelData.holiday ? st.accent : st.muted; font.family: st.mono; font.pixelSize: 11
+                            }
+                            Text { text: root.titleOf(ev.modelData); color: st.text; font.pixelSize: 14; elide: Text.ElideRight; Layout.fillWidth: true; textFormat: Text.PlainText }
+                            Text {      // delete, on yours only
+                                visible: ev.mine && over.hovered; text: "✕"; color: xm.containsMouse ? st.accent : st.muted; font.pixelSize: 12
+                                MouseArea { id: xm; anchors.fill: parent; anchors.margins: -5; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.removeEvent(ev.modelData) }
+                            }
+                        }
+                    }
+                }
+                Rectangle {      // there is more
+                    visible: lv.interactive
+                    x: parent.width + 6; width: 3; radius: 1.5; color: st.subtle
+                    height: Math.max(8, lv.height * lv.visibleArea.heightRatio); y: lv.height * lv.visibleArea.yPosition
+                }
+            }
+        }
+
+        Rectangle {      // deleted by mistake?
+            visible: root.removed !== null && !addBox.visible
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 8 }
+            height: 40; radius: 12; color: Qt.rgba(28/255, 28/255, 34/255, 0.97); border.color: st.border
+            RowLayout {
+                anchors { fill: parent; leftMargin: 14; rightMargin: 6 }
+                Text { text: root.removed ? "Deleted “" + root.removed.title + "”" : ""; color: st.text; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true; textFormat: Text.PlainText }
+                Rectangle { implicitWidth: 62; implicitHeight: 28; radius: 9; color: um.containsMouse ? "#ff3358" : st.accent
+                    Text { anchors.centerIn: parent; text: "Undo"; color: st.textOnAccent; font.pixelSize: 12 }
+                    MouseArea { id: um; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.undo() } }
+            }
+        }
+
+        // ---- add an event: the words, what they were understood as, how often, which tag ----------
+        Rectangle {
+            id: addBox
+            visible: false
+            function open() { root.pickedByHand = false; root.guess(""); visible = true; adding.forceActiveFocus() }
+            function close() { adding.text = ""; visible = false }
+            function save() { if (root.addEvent(adding.text)) close() }
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 8 }
+            height: addCol.implicitHeight + 24; radius: 14; color: Qt.rgba(28/255, 28/255, 34/255, 0.97); border.color: st.border
+            MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; hoverEnabled: true; onWheel: (w) => w.accepted = true }      // nothing reaches the days under it
+            ColumnLayout {
+                id: addCol
+                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    QQC2.TextField {
+                        id: adding
+                        Layout.fillWidth: true
+                        placeholderText: root.key(root.selected) === root.key(root.today) ? "tomorrow 5pm Dentist" : "5pm Dentist  (" + Qt.formatDate(root.selected, "d MMM") + ")"
+                        placeholderTextColor: st.muted; color: st.text; font.pixelSize: 13; selectionColor: st.accent; selectedTextColor: st.textOnAccent
+                        background: Rectangle { radius: 9; color: st.faint; border.color: adding.activeFocus ? st.accent : st.border }
+                        onTextChanged: root.guess(text)
+                        onAccepted: addBox.save()
+                        Keys.onEscapePressed: addBox.close()
+                    }
+                    Kirigami.Icon { source: "dialog-cancel"; isMask: true; color: cx.containsMouse ? st.accent : st.muted; Layout.preferredWidth: 16; Layout.preferredHeight: 16
+                        MouseArea { id: cx; anchors.fill: parent; anchors.margins: -5; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: addBox.close() } }
+                }
+                RowLayout {      // what it understood, and the button
+                    Layout.fillWidth: true; spacing: 8
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 12; color: root.draft ? st.text : st.muted; textFormat: Text.PlainText
+                           text: root.draft ? Qt.formatDate(root.dayOf(root.draft.date), "ddd d MMM") + (root.draft.time ? ", " + root.fmtTime(root.draft.time) : ", all day") + "  ·  " + root.draft.title
+                                            : adding.text.trim() ? "Add what it is, too" : "A day, a time and what it is" }
+                    Rectangle { implicitWidth: 52; implicitHeight: 26; radius: 9; color: root.draft ? (sv.containsMouse ? "#ff3358" : st.accent) : st.faint
+                        Text { anchors.centerIn: parent; text: "Add"; color: root.draft ? st.textOnAccent : st.muted; font.pixelSize: 12 }
+                        MouseArea { id: sv; anchors.fill: parent; hoverEnabled: true; enabled: !!root.draft; cursorShape: Qt.PointingHandCursor; onClicked: addBox.save() } }
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -497,7 +593,7 @@ PlasmoidItem {
                         property string label
                         property bool on: false
                         signal hit()
-                        implicitWidth: ct.implicitWidth + 14; implicitHeight: 20; radius: 10
+                        implicitWidth: ct.implicitWidth + 14; implicitHeight: 22; radius: 11
                         color: on ? st.accentSoft : (cm.containsMouse ? st.hover : st.faint)
                         border.color: on ? st.accent : "transparent"
                         Text { id: ct; anchors.centerIn: parent; text: chip.label; color: chip.on ? st.text : st.muted; font.pixelSize: 11 }
@@ -512,7 +608,7 @@ PlasmoidItem {
                     Repeater {
                         model: root.kinds
                         Rectangle {
-                            width: 14; height: 14; radius: 7
+                            implicitWidth: 15; implicitHeight: 15; radius: 7.5
                             color: modelData.kind ? modelData.color : "transparent"
                             border.width: root.newKind === modelData.kind ? 2 : 1
                             border.color: root.newKind === modelData.kind ? st.text : st.border
@@ -520,44 +616,6 @@ PlasmoidItem {
                             QQC2.ToolTip.text: modelData.label
                             MouseArea { id: km; anchors.fill: parent; anchors.margins: -3; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                         onClicked: { root.newKind = modelData.kind; root.pickedByHand = true } }
-                        }
-                    }
-                }
-            }
-
-            // ---- the agenda: as many rows as fit -----------------------------
-            Item {
-                id: list
-                visible: !addBox.visible
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                readonly property int rowH: 21
-                Text {
-                    visible: root.agenda.length === 0
-                    text: "Nothing planned"
-                    color: st.muted; font.pixelSize: 13
-                }
-                Column {
-                    width: parent.width
-                    Repeater {
-                        model: root.agenda.slice(0, Math.max(1, Math.floor(list.height / list.rowH)))
-                        RowLayout {
-                            width: parent.width; height: list.rowH
-                            spacing: 8
-                            Rectangle { width: 6; height: 6; radius: 3; color: root.colorOf(modelData) }
-                            Text {
-                                Layout.preferredWidth: 104
-                                text: (root.key(root.selected) === root.key(root.today) && modelData.date !== root.key(root.today)
-                                       ? Qt.formatDate(root.dayOf(modelData.date), "d MMM") + " " : "") + root.fmtTime(modelData.time)
-                                color: modelData.holiday ? st.accent : st.muted; font.family: st.mono; font.pixelSize: 11
-                            }
-                            Text { text: root.titleOf(modelData); color: st.text; font.pixelSize: 14; elide: Text.ElideRight; Layout.fillWidth: true }
-                            TapHandler {
-                                acceptedButtons: Qt.RightButton
-                                enabled: modelData.local === true
-                                onTapped: root.removeEvent(modelData)
-                            }
                         }
                     }
                 }

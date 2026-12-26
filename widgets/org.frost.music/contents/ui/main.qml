@@ -2,7 +2,9 @@
 // pause, so you can resume). Shows the track's artwork (for videos too: only
 // the thumbnail, never the video), a blurred artwork glow behind the glass,
 // live beat bars, a seekable progress bar and shuffle / previous / play-pause /
-// next / repeat. Works with Spotify, browsers and any MPRIS player.
+// next / repeat. Works with Spotify, browsers and any MPRIS player. And the phone's music,
+// live through Frost Link, with a "Phone" label beside the song; its buttons work there, too.
+// With music on both, click the label to change to the other.
 // The beat bars come from beats.py (cava, local only); it runs only while
 // this widget is showing music and stops itself when idle.
 import QtQuick
@@ -13,6 +15,7 @@ import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.private.mpris as Mpris
+import "../../../../../frost/bus"
 
 PlasmoidItem {
     id: root
@@ -22,25 +25,61 @@ PlasmoidItem {
     Mpris.Mpris2Model { id: mpris }
     readonly property var player: mpris.currentPlayer
     readonly property bool playing: !!player && player.playbackStatus === Mpris.PlaybackStatus.Playing
-    readonly property bool hasTrack: !!player && (player.track || "").length > 0
+    // KDE Connect shows the phone's players here, too: the same music, so it gets the same label
+    readonly property bool mirror: !!player && /kdeconnect/i.test(player.desktopEntry || "")
+    readonly property bool has: !!player && (player.track || "").length > 0 && !(mirror && far)
     property double lastPlaying: 0
     property double now: Date.now()
-    readonly property bool active: hasTrack && (playing || now - lastPlaying < 30000)
-    onPlayingChanged: lastPlaying = Date.now()
+    readonly property bool here: has && (playing || now - lastPlaying < 30000)
+    onPlayingChanged: { lastPlaying = Date.now(); other = false }
 
-    Timer { interval: 1000; repeat: true; running: true
+    // ---- the phone's music: {title, artist, player, playing, position, duration, at, artFile, canPrev…}, or null
+    readonly property var far: Sys.link && Sys.link.media && Sys.link.media.title ? Sys.link.media : null
+    property var guess: null                    // what was just pressed, until the phone says it itself
+    onFarChanged: guess = null
+    Timer { id: guessed; interval: 3000; onTriggered: root.guess = null }
+    readonly property bool farPlaying: !!far && (guess && guess.playing !== undefined ? guess.playing : far.playing === true)
+    property double lastFar: 0
+    onFarPlayingChanged: { lastFar = Date.now(); if (!guess) other = false }
+    readonly property bool there: !!far && (farPlaying || now - lastFar < 30000)
+    property bool other: false                  // music on both, and the other one was asked for
+    readonly property bool both: here && !mirror && there
+    // the card is for the phone: nothing plays here, or only the phone does
+    readonly property bool away: there && (!here || (farPlaying && !playing) !== (both && other))
+    readonly property bool active: here || there
+    readonly property string where: away || mirror && has ? "Phone" : both ? "Laptop" : ""
+    readonly property real farPos: !far ? 0 : guess && guess.ms !== undefined ? guess.ms : Math.min(far.duration || 1e12, far.position + (far.playing ? Math.max(0, now - far.at) : 0))
+    property string note: ""
+    Timer { id: noteOff; interval: 4000; onTriggered: root.note = "" }
+    function press(action, ms) {
+        const x = new XMLHttpRequest()
+        x.onreadystatechange = () => { if (x.readyState === XMLHttpRequest.DONE && x.status !== 200) { root.guess = null; root.note = x.status === 503 ? "The phone isn't listening" : "Frost Link didn't answer"; noteOff.restart() } }
+        x.open("POST", "http://127.0.0.1:47830/phone/do/" + action); x.send(ms === undefined ? "" : String(Math.round(ms)))
+        if (action === "play-pause") guess = { playing: !farPlaying, ms: farPlaying ? farPos : undefined }
+        if (action === "seek") guess = { ms: ms }
+        guessed.restart()
+    }
+
+    // ---- what is on the card, wherever it plays (times in microseconds, like MPRIS)
+    readonly property bool on: away ? farPlaying : playing
+    readonly property real length: away ? (far.duration || 0) * 1000 : has ? player.length : 0
+    readonly property real pos: away ? farPos * 1000 : has ? player.position : 0
+    readonly property bool canSeek: length > 0 && (away ? far.canSeek !== false : has && player.canSeek)
+    function seekTo(us) { if (away) press("seek", us / 1000); else if (has) player.position = us }
+
+    Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: root.has || !!root.far
             onTriggered: { root.now = Date.now(); if (root.playing) { root.lastPlaying = root.now; root.player.updatePosition() } } }
 
     // "Mozilla Firefox_firefox" (snap) -> "Firefox"
     readonly property string source: {
-        const id = player ? (player.identity || "") : ""
+        const id = away ? (far.player || "") : player ? (player.identity || "") : ""
         return id.split("_")[0].replace(/^Mozilla\s+/, "")
     }
     // Album art. Players hand over a file:// or http(s) URL; snap Firefox writes a
     // fresh PNG per track to ~/snap/firefox/common/.mozilla/firefox/firefox-mpris/.
     // If a load fails (file not there yet, network hiccup) try again a few times;
     // the "#rN" suffix makes Qt skip its cached failure without changing the file.
-    readonly property string artUrl: player ? (player.artUrl || "") : ""
+    readonly property string artUrl: away ? (far.artFile ? "file://" + far.artFile : "") : player ? (player.artUrl || "") : ""
     property int artTry: 0
     onArtUrlChanged: artTry = 0
     readonly property string artSource: artUrl ? artUrl + (artTry > 0 ? "#r" + artTry : "") : ""
@@ -61,7 +100,7 @@ PlasmoidItem {
     P5Support.DataSource { id: exec; engine: "executable"; onNewData: (s) => disconnectSource(s) }
     Timer {
         interval: 50; repeat: true
-        running: root.playing && root.active
+        running: root.playing && root.here && !root.away && !root.mirror && !Desk.covered      // (only this laptop's own sound can be measured)
         onTriggered: {
             if (root.busy) return
             root.busy = true
@@ -149,7 +188,7 @@ PlasmoidItem {
                 Kirigami.Icon {
                     anchors.centerIn: parent; width: 64; height: 64
                     visible: art.status !== Image.Ready
-                    source: root.player ? (root.player.iconName || "media-default-album") : "media-default-album"
+                    source: root.away ? "smartphone" : root.player ? (root.player.iconName || "media-default-album") : "media-default-album"
                 }
             }
 
@@ -159,19 +198,37 @@ PlasmoidItem {
 
                 RowLayout {   // source chip
                     spacing: 6
-                    Rectangle { width: 7; height: 7; radius: 3.5; color: root.playing ? st.accent : st.muted
-                        SequentialAnimation on opacity { running: root.playing; loops: Animation.Infinite
+                    Rectangle { width: 7; height: 7; radius: 3.5; color: root.on ? st.accent : st.muted
+                        SequentialAnimation on opacity { running: root.on && root.active && !Desk.covered; loops: Animation.Infinite
                             NumberAnimation { to: 0.3; duration: 700 } NumberAnimation { to: 1; duration: 700 } } }
-                    Text { text: (root.playing ? "NOW PLAYING" : "PAUSED") + (root.source ? "  ·  " + root.source.toUpperCase() : "")
-                           color: st.muted; font.pixelSize: 10; font.letterSpacing: 1.5 }
+                    Text { text: root.note || (root.on ? "NOW PLAYING" : "PAUSED") + (root.source ? "  ·  " + root.source.toUpperCase() : "")
+                           color: root.note ? st.accent : st.muted; font.pixelSize: 10; font.letterSpacing: 1.5 }
                 }
-                Text { text: root.player ? root.player.track : ""; color: st.text; font.pixelSize: 20; elide: Text.ElideRight; Layout.fillWidth: true; Layout.topMargin: 2 }
-                Text { text: root.player ? root.player.artist : ""; color: st.text; opacity: 0.8; font.pixelSize: 13; elide: Text.ElideRight; Layout.fillWidth: true }
-                Text { visible: text.length > 0; text: root.player ? (root.player.album || "") : ""; color: st.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                RowLayout {   // the song, and beside it where it plays
+                    Layout.fillWidth: true; Layout.topMargin: 2; spacing: 10
+                    Text { text: root.away ? root.far.title : root.player ? root.player.track : ""; color: st.text; font.pixelSize: 20; elide: Text.ElideRight; textFormat: Text.PlainText
+                           Layout.fillWidth: true; Layout.maximumWidth: implicitWidth + 1 }
+                    Rectangle {
+                        visible: root.where !== ""
+                        implicitWidth: tagRow.implicitWidth + 18; implicitHeight: 22; radius: 11
+                        color: tagM.containsMouse && root.both ? st.hover : st.accentSoft; border.color: Qt.rgba(242/255, 29/255, 67/255, 0.45)
+                        Row {
+                            id: tagRow; anchors.centerIn: parent; spacing: 5
+                            Kirigami.Icon { anchors.verticalCenter: parent.verticalCenter; width: 13; height: 13; isMask: true; color: st.text; source: root.where === "Phone" ? "smartphone-symbolic" : "computer-laptop-symbolic" }
+                            Text { anchors.verticalCenter: parent.verticalCenter; text: root.where; color: st.text; font.pixelSize: 11 }
+                        }
+                        MouseArea { id: tagM; anchors.fill: parent; hoverEnabled: true; enabled: root.both; cursorShape: Qt.PointingHandCursor; onClicked: root.other = !root.other }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                Text { text: root.away ? (root.far.artist || root.far.player || "") : root.player ? root.player.artist : ""; textFormat: Text.PlainText; color: st.text; opacity: 0.8; font.pixelSize: 13; elide: Text.ElideRight; Layout.fillWidth: true }
+                Text { visible: text.length > 0; text: !root.away && root.player ? (root.player.album || "") : ""; textFormat: Text.PlainText; color: st.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
 
                 // beat bars: rounded cylinders, red at the base fading to white
+                Item { visible: !beats.visible; Layout.fillHeight: true }
                 Row {
                     id: beats
+                    visible: !root.away && !root.mirror
                     Layout.fillWidth: true; Layout.fillHeight: true
                     Layout.minimumHeight: 40
                     spacing: 3
@@ -199,13 +256,13 @@ PlasmoidItem {
                 // progress: click or drag to seek (the time follows while dragging)
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
-                    Text { text: root.clock(seek.dragRatio >= 0 ? seek.dragRatio * root.player.length : root.player ? root.player.position : 0)
+                    Text { text: root.clock(seek.dragRatio >= 0 ? seek.dragRatio * root.length : root.pos)
                            color: seek.dragRatio >= 0 ? st.text : st.muted; font.family: st.mono; font.pixelSize: 10 }
                     Rectangle {
                         id: seek
                         Layout.fillWidth: true; height: seekMa.containsMouse || seekMa.pressed ? 6 : 4; radius: height / 2; color: st.hover
                         Behavior on height { NumberAnimation { duration: 120 } }
-                        readonly property real ratio: root.player && root.player.length > 0 ? root.player.position / root.player.length : 0
+                        readonly property real ratio: root.length > 0 ? root.pos / root.length : 0
                         property real dragRatio: -1           // while dragging, and until the player catches up
                         readonly property real shown: Math.min(1, dragRatio >= 0 ? dragRatio : ratio)
                         Rectangle { width: parent.width * seek.shown; height: parent.height; radius: parent.radius; color: st.accent }
@@ -219,18 +276,18 @@ PlasmoidItem {
                         MouseArea {
                             id: seekMa
                             anchors { fill: parent; topMargin: -8; bottomMargin: -8 }
-                            enabled: !!root.player && root.player.canSeek && root.player.length > 0
+                            enabled: root.canSeek
                             hoverEnabled: true
                             preventStealing: true
                             cursorShape: Qt.PointingHandCursor
                             function at(x) { return Math.max(0, Math.min(1, x / width)) }
                             onPressed: (e) => { seekSettle.stop(); seek.dragRatio = at(e.x) }
                             onPositionChanged: (e) => { if (pressed) seek.dragRatio = at(e.x) }
-                            onReleased: (e) => { seek.dragRatio = at(e.x); root.player.position = seek.dragRatio * root.player.length; seekSettle.restart() }
+                            onReleased: (e) => { seek.dragRatio = at(e.x); root.seekTo(seek.dragRatio * root.length); seekSettle.restart() }
                             onCanceled: seek.dragRatio = -1
                         }
                     }
-                    Text { text: root.clock(root.player ? root.player.length : 0); color: st.muted; font.family: st.mono; font.pixelSize: 10 }
+                    Text { text: root.clock(root.length); color: st.muted; font.family: st.mono; font.pixelSize: 10 }
                 }
 
                 // controls
@@ -239,16 +296,16 @@ PlasmoidItem {
                     spacing: 14
                     // shuffle and repeat are three-way (Unknown = the player doesn't support it, e.g. some browsers)
                     Ctl {
-                        icon: "media-playlist-shuffle"
+                        icon: "media-playlist-shuffle"; visible: !root.away
                         enabled: !!root.player && root.player.shuffle !== Mpris.ShuffleStatus.Unknown
                         on: !!root.player && root.player.shuffle === Mpris.ShuffleStatus.On
                         onHit: root.player.shuffle = root.player.shuffle === Mpris.ShuffleStatus.On ? Mpris.ShuffleStatus.Off : Mpris.ShuffleStatus.On
                     }
-                    Ctl { icon: "media-skip-backward"; enabled: !!root.player && root.player.canGoPrevious; onHit: root.player.Previous() }
-                    Ctl { icon: root.playing ? "media-playback-pause" : "media-playback-start"; big: true; onHit: root.player.PlayPause() }
-                    Ctl { icon: "media-skip-forward"; enabled: !!root.player && root.player.canGoNext; onHit: root.player.Next() }
+                    Ctl { icon: "media-skip-backward"; enabled: root.away ? root.far.canPrev !== false : root.has && root.player.canGoPrevious; onHit: root.away ? root.press("previous") : root.player.Previous() }
+                    Ctl { icon: root.on ? "media-playback-pause" : "media-playback-start"; big: true; onHit: root.away ? root.press("play-pause") : root.player.PlayPause() }
+                    Ctl { icon: "media-skip-forward"; enabled: root.away ? root.far.canNext !== false : root.has && root.player.canGoNext; onHit: root.away ? root.press("next") : root.player.Next() }
                     Ctl {
-                        icon: root.player && root.player.loopStatus === Mpris.LoopStatus.Track ? "media-playlist-repeat-song" : "media-playlist-repeat"
+                        icon: root.player && root.player.loopStatus === Mpris.LoopStatus.Track ? "media-playlist-repeat-song" : "media-playlist-repeat"; visible: !root.away
                         enabled: !!root.player && root.player.loopStatus !== Mpris.LoopStatus.Unknown
                         on: !!root.player && (root.player.loopStatus === Mpris.LoopStatus.Playlist || root.player.loopStatus === Mpris.LoopStatus.Track)
                         onHit: root.player.loopStatus = root.player.loopStatus === Mpris.LoopStatus.None ? Mpris.LoopStatus.Playlist

@@ -1,0 +1,4 @@
+module frost.bus
+singleton Desk 1.0 Desk.qml
+singleton Bus 1.0 Bus.qml
+singleton Sys 1.0 Sys.qml

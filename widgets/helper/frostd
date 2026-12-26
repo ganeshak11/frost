@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+"""Frost's one background helper: what the system is doing, for all of Frost's widgets.
+
+It waits for things to change (D-Bus signals, `pactl subscribe`, `pw-dump --monitor`)
+instead of asking again and again, and answers on 127.0.0.1 only:
+
+    GET /state?since=N   the state, as soon as it is newer than version N (or after 25 s)
+    GET /top             the apps using the most processor time and memory just now, and the network's last two minutes
+
+Sections of the state: audio (outputs, inputs, apps and their volumes), light, night,
+battery, power (profile), privacy (microphone, camera, screen recording), downloads,
+shot (a new screenshot), load (processor, memory, disk), net, tailscale, phone (KDE Connect), link (what the phone told
+Frost Link), wake (counts returns from sleep). Read-only: the widgets make changes themselves.
+
+Widgets start it when it isn't there. It stops by itself after a minute without a
+question; a second copy can't have the port and quits.
+"""
+import ctypes, glob, http.server, json, os, re, signal, socketserver, subprocess, sys, threading, time
+from urllib.parse import parse_qs, urlparse
+
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+PORT, IDLE, WAIT = int(os.environ.get("FROST_PORT") or 47825), 60, 25
+SYS = os.environ.get("FROST_SYS") or "/sys"
+HOME = os.path.expanduser("~")
+
+state, vers, ver = {}, {}, 0                      # the sections, the version each last changed in, the newest version
+cond = threading.Condition()
+last_hit = time.time()
+
+
+def put(name, value):
+    global ver
+    with cond:
+        if name in state and state[name] == value: return
+        ver += 1; state[name] = value; vers[name] = ver
+        cond.notify_all()
+
+
+def run(*cmd, t=5):
+    try: return subprocess.run(cmd, capture_output=True, text=True, timeout=t).stdout
+    except (OSError, subprocess.TimeoutExpired): return ""
+
+
+def tied():
+    """in a child: end when this helper ends, however it ends"""
+    try: ctypes.CDLL("libc.so.6").prctl(1, signal.SIGTERM)
+    except Exception: pass
+
+
+def thread(fn, *a): threading.Thread(target=fn, args=a, daemon=True).start()
+
+
+# ---- sound: pactl says when, we ask what -------------------------------------------
+audio_dirty = threading.Event()
+
+
+def plist(kind):
+    try: return json.loads(run("pactl", "-f", "json", "list", kind) or "[]")
+    except ValueError: return []
+
+
+def level(x):
+    v = [c.get("value", 0) for c in (x.get("volume") or {}).values()]
+    return round(sum(v) / len(v) / 65536, 3) if v else 0
+
+
+def device(x, default, output):
+    p = x.get("properties", {}); desc = x.get("description") or p.get("node.description") or x.get("name", "")
+    if p.get("device.bus") == "pci" and "analog" in x.get("name", "") and "HDMI" not in desc:      # a long chip name otherwise
+        desc = "Laptop speakers" if output else "Laptop microphone"
+    return {"name": x.get("name", ""), "desc": desc, "bt": p.get("device.bus") == "bluetooth", "default": x.get("name") == default, "vol": level(x), "muted": bool(x.get("mute"))}
+
+
+def app_name(p):
+    n = p.get("application.name") or p.get("node.name") or "App"
+    return (n.split("[", 1)[-1].rstrip("]") or n) if n.startswith("PipeWire ALSA") else n
+
+
+def audio():
+    out, inp = run("pactl", "get-default-sink").strip(), run("pactl", "get-default-source").strip()
+    sinks = [device(x, out, True) for x in plist("sinks")]
+    raw = plist("sources"); monitors = {x.get("index") for x in raw if x.get("name", "").endswith(".monitor")}
+    sources = [device(x, inp, False) for x in raw if x.get("index") not in monitors]
+    apps = []
+    for x in plist("sink-inputs"):
+        p = x.get("properties", {}); n = app_name(p)
+        apps.append({"index": x.get("index"), "name": n, "vol": level(x), "muted": bool(x.get("mute")), "playing": not x.get("corked"),
+                     "icon": p.get("application.icon_name") or (p.get("application.process.binary") or n).lower()})
+    o = next((s for s in sinks if s["default"]), None); i = next((s for s in sources if s["default"]), None)
+    put("audio", {"vol": o["vol"] if o else 0, "volMuted": bool(o and o["muted"]), "output": o["desc"] if o else "",
+                  "mic": i["vol"] if i else 0, "micMuted": bool(i and i["muted"]), "input": i["desc"] if i else "", "sinks": sinks, "sources": sources, "apps": apps})
+    mics = sorted({app_name(x.get("properties", {})) for x in plist("source-outputs") if x.get("source") not in monitors and not x.get("corked")} - {"cava"})
+    privacy(mic=mics)
+
+
+def audio_loop():
+    while True:
+        audio_dirty.wait(); time.sleep(.04); audio_dirty.clear()          # a burst of changes is one
+        try: audio()
+        except Exception as e: print("audio:", e, file=sys.stderr)
+
+
+def pactl_watch():
+    while True:
+        audio_dirty.set()
+        try:
+            p = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, preexec_fn=tied)
+            for l in p.stdout:
+                if "client" not in l: audio_dirty.set()
+            p.wait()
+        except OSError: time.sleep(60)
+        time.sleep(3)                                                      # the sound server restarted
+
+
+# ---- microphone, camera, screen recording ------------------------------------------
+_priv = {"mic": [], "cam": [], "rec": []}
+
+
+def privacy(**kw): _priv.update(kw); put("privacy", dict(_priv))
+
+
+def pipewire_watch():
+    """the running video streams that KWin or the screen-cast portal make: a recording or a shared screen"""
+    dec = json.JSONDecoder()
+    while True:
+        nodes, buf = {}, ""
+        try:
+            p = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, preexec_fn=tied)
+            for l in p.stdout:
+                buf += l
+                if l.rstrip() != "]": continue
+                try: objs, _ = dec.raw_decode(buf.lstrip()); buf = ""
+                except ValueError: continue
+                for o in objs:
+                    i, info = o.get("id"), o.get("info")
+                    if not info: nodes.pop(i, None); continue
+                    pr = {**nodes.get(i, ({}, ""))[0], **(info.get("props") or {})}
+                    if pr.get("media.class") == "Video/Source": nodes[i] = (pr, info.get("state") or nodes.get(i, ("", ""))[1])
+                rec = []
+                for pr, st in nodes.values():
+                    who = " ".join(str(pr.get(k, "")) for k in ("node.name", "application.name", "media.name", "node.description")).lower()
+                    if st == "running" and any(w in who for w in ("kwin", "screencast", "xdg-desktop-portal", "screen")) and not who.startswith(("v4l2", "libcamera")):
+                        rec.append(pr.get("application.name") or pr.get("media.name") or "Screen")
+                privacy(rec=sorted(set(rec)))
+            p.wait()
+        except OSError: return
+        privacy(rec=[]); time.sleep(3)
+
+
+def camera():
+    """A camera's driver counts who has it open; only then is it worth looking through every process."""
+    busy = False
+    for d in glob.glob(SYS + "/class/video4linux/video*/device/driver/module/refcnt"):
+        try: busy |= int(open(d).read()) > 0
+        except (OSError, ValueError): pass
+    cams = []
+    if busy:
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if any(os.readlink(f.path).startswith("/dev/video") for f in os.scandir(f"/proc/{pid}/fd")):
+                    n = open(f"/proc/{pid}/comm").read().strip()
+                    if n not in ("pipewire", "wireplumber"): cams.append(n)
+            except OSError: pass
+    privacy(cam=sorted(set(cams)))
+
+
+# ---- battery: percent, charging, and how long still ---------------------------------
+_power = []
+_told = {}             # the time that is on the screen
+
+
+def battery():
+    def rd(p):
+        try: return open(p).read().strip()
+        except OSError: return ""
+    bats, ac = [], None
+    for d in sorted(glob.glob(SYS + "/class/power_supply/*")):
+        k = rd(d + "/type")
+        if k == "Mains": ac = bool(ac) or rd(d + "/online") == "1"
+        elif k == "Battery" and rd(d + "/scope") != "Device" and rd(d + "/capacity"): bats.append(d)
+    if not bats: put("battery", None); return
+    num = lambda d, *names: next((abs(float(v)) for n in names if re.fullmatch(r"-?\d+", v := rd(f"{d}/{n}"))), 0)
+    now, full, rate = (sum(num(d, *n) for d in bats) for n in (("energy_now", "charge_now"), ("energy_full", "charge_full"), ("power_now", "current_now")))
+    st = [rd(d + "/status") for d in bats]
+    status = next((s for s in ("Charging", "Discharging", "Full") if s in st), st[0])
+    pct = round(100 * now / full) if len(bats) > 1 and full else int(rd(bats[0] + "/capacity"))
+    if ac is None: ac = status != "Discharging"
+    # the power jumps about, most of all right after plugging in: the middle of the last few minutes' readings,
+    # nothing before there are five of them, and what was told stays until it is clearly off
+    _power.append((status, rate)); del _power[:-36]
+    same = sorted(r for s, r in _power if s == status and r > 0); mins = None
+    left = now if status == "Discharging" else full - now if status == "Charging" else 0
+    if left > 0 and len(same) >= 5:
+        mins = min(left / same[len(same) // 2] * 60, 24 * 60); was = _told.get(status)
+        mins = was if was and abs(mins - was) < max(5, was * .12) else max(5, round(mins / 5) * 5) if mins > 7 else max(1, round(mins))
+    _told.clear(); _told[status] = mins
+    put("battery", {"pct": min(100, pct), "status": status, "ac": ac, "mins": mins})
+
+
+# ---- downloads and screenshots ------------------------------------------------------
+_seen = {"dl": None, "shot": None, "first": True}
+
+
+def downloads():
+    d = os.path.join(HOME, "Downloads"); now = time.time(); going, recent = [], []
+    try: entries = list(os.scandir(d))
+    except OSError: entries = []
+    for f in entries:
+        try:
+            part = f.name.endswith((".part", ".crdownload"))
+            if not part and now - f.stat().st_ctime > 20: continue
+            s = f.stat()
+        except OSError: continue
+        if part and now - s.st_mtime < 20:
+            n = f.name.rsplit(".", 1)[0]
+            going.append({"name": "Download" if n.startswith("Unconfirmed ") else re.sub(r"\.[A-Za-z0-9_-]{8}$", "", n) if f.name.endswith(".part") else n,
+                          "bytes": s.st_size, "from": "Firefox" if f.name.endswith(".part") else "Browser", "path": f.path})
+        elif not part and s.st_size: recent.append(f.name)
+    put("downloads", {"going": sorted(going, key=lambda x: x["path"]), "recent": sorted(recent)})
+    # a new picture in the screenshots folder
+    newest, t = None, 0
+    try:
+        for f in os.scandir(os.path.join(HOME, "Pictures/Screenshots")):
+            if f.name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and (m := f.stat().st_mtime) > t: newest, t = f.path, m
+    except OSError: pass
+    if (newest, t) != _seen["shot"]:                                          # (also when one is saved over an older one)
+        _seen["shot"] = (newest, t)
+        if not _seen["first"] and newest and now - t < 15: put("shot", {"path": newest, "at": int(t)})
+    _seen["first"] = False
+
+
+# ---- D-Bus: network, night light, brightness, power profile, phone, sleep -----------
+ses = sysb = None
+
+
+def call(bus, name, path, iface, method, args=None, t=2000):
+    try: return bus.call_sync(name, path, iface, method, args, None, Gio.DBusCallFlags.NO_AUTO_START, t, None).unpack()
+    except (GLib.Error, AttributeError): return None
+
+
+def props(bus, name, path, iface): r = call(bus, name, path, "org.freedesktop.DBus.Properties", "GetAll", GLib.Variant("(s)", (iface,))); return r[0] if r else {}
+
+
+later = {}
+
+
+def soon(fn, ms=120):
+    """run once, a moment after the last of a burst of signals"""
+    if fn in later: GLib.source_remove(later[fn])
+    def go(): later.pop(fn, None); guard(fn); return False
+    later[fn] = GLib.timeout_add(ms, go)
+
+
+def guard(fn):
+    try: fn()
+    except Exception as e: print(fn.__name__ + ":", repr(e), file=sys.stderr)
+
+
+NM = "org.freedesktop.NetworkManager"
+
+
+def network():
+    p = props(sysb, NM, "/org/freedesktop/NetworkManager", NM)
+    c = p.get("PrimaryConnection", "/"); a = props(sysb, NM, c, NM + ".Connection.Active") if c not in ("", "/") else {}
+    ip = props(sysb, NM, a.get("Ip4Config", "/"), NM + ".IP4Config").get("AddressData") or [{}] if a else [{}]
+    k = a.get("Type", "")
+    # 4: the internet answers. 2: a login page in the way. NetworkManager may not check at all (then a connection counts)
+    con = p.get("Connectivity", 0); checks = p.get("ConnectivityCheckEnabled", False)
+    put("net", {"online": bool(a) and a.get("State") == 2 and (con in (0, 4) or not checks), "connected": bool(a) and a.get("State") == 2, "login": con == 2, "name": a.get("Id", ""),
+                "kind": "Wi-Fi" if "wireless" in k else "Ethernet" if "ethernet" in k else "Phone" if k in ("gsm", "bluetooth") else k, "ip": ip[0].get("address", "")})
+
+
+def brightness():
+    p = props(ses, "org.kde.ScreenBrightness", "/org/kde/ScreenBrightness/display0", "org.kde.ScreenBrightness.Display")
+    m = p.get("MaxBrightness", 0); put("light", {"value": round(p.get("Brightness", 0) / m, 4), "max": m} if m else None)
+
+
+def night():
+    p = props(ses, "org.kde.KWin", "/org/kde/KWin/NightLight", "org.kde.KWin.NightLight")
+    put("night", {"available": p.get("available", False), "enabled": p.get("enabled", False), "running": p.get("running", False), "inhibited": p.get("inhibited", False)})
+
+
+def profile():
+    p = props(sysb, "net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles")
+    put("power", {"profile": p["ActiveProfile"], "profiles": [x.get("Profile") for x in p.get("Profiles", [])]} if p.get("ActiveProfile") else None)
+
+
+KC = "org.kde.kdeconnect"
+
+
+def phone():
+    ids = call(ses, KC, "/modules/kdeconnect", KC + ".daemon", "devices", GLib.Variant("(bb)", (False, True)))
+    out = []
+    for i in ids[0] if ids else []:
+        base = f"/modules/kdeconnect/devices/{i}"; d = props(ses, KC, base, KC + ".device")
+        if not d: continue
+        b = props(ses, KC, base + "/battery", KC + ".device.battery") if d.get("isReachable") else {}
+        out.append({"id": i, "name": d.get("name", "Phone"), "type": d.get("type", ""), "reachable": bool(d.get("isReachable")), "battery": b.get("charge", -1), "charging": bool(b.get("isCharging"))})
+    put("phone", sorted(out, key=lambda x: (not x["reachable"], x["type"] != "phone", x["name"])))
+
+
+woke = 0
+
+
+def wake():
+    global woke
+    woke += 1; put("wake", woke)
+    for f in (battery, network, phone, night, brightness): soon(f, 400)
+    ts_now.set()
+
+
+def dbus_start():
+    global ses, sysb
+    try: ses = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    except GLib.Error: pass
+    try: sysb = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    except GLib.Error: pass
+    F = Gio.DBusSignalFlags
+    def on(bus, sender, iface, member, path, fn, arg0=None, flags=F.NONE):
+        if bus: bus.signal_subscribe(sender, iface, member, path, arg0, flags, lambda *a: fn(*a) if fn.__code__.co_argcount else fn())
+    P = "org.freedesktop.DBus.Properties"
+    on(sysb, NM, P, "PropertiesChanged", "/org/freedesktop/NetworkManager", lambda: soon(network), flags=F.NONE)
+    on(sysb, NM, NM + ".Connection.Active", "StateChanged", None, lambda: soon(network))
+    on(sysb, "net.hadess.PowerProfiles", P, "PropertiesChanged", None, lambda: soon(profile, 50))
+    on(sysb, "org.freedesktop.UPower", P, "PropertiesChanged", None, lambda: soon(battery, 200))
+    on(sysb, "org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep", None, lambda c, s, p, i, m, v: None if v.unpack()[0] else wake())
+    on(ses, "org.kde.ScreenBrightness", None, None, None, lambda: soon(brightness, 30))
+    on(ses, "org.kde.KWin", P, "PropertiesChanged", "/org/kde/KWin/NightLight", lambda: soon(night, 50))
+    on(ses, KC, None, None, None, lambda: soon(phone, 250))
+    for n, fn in ((KC, phone), ("org.kde.ScreenBrightness", brightness), ("org.kde.KWin", night)): on(ses, "org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", None, lambda fn=fn: soon(fn, 1500), arg0=n)
+    for f in (network, brightness, night, profile, phone, battery): guard(f)
+    # what the phone tells Frost Link shows the moment it is written
+    d = os.path.join(HOME, ".local/share/frost/link")
+    if os.path.isdir(d):
+        _link_watch.append(Gio.File.new_for_path(d).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None))
+        _link_watch[0].connect("changed", lambda m, f, o, e: soon(link, 40) if "phone.json" in ((f and f.get_basename()), (o and o.get_basename())) else None)
+
+
+# ---- Tailscale, and what the phone last told Frost Link -----------------------------
+ts_now = threading.Event()
+
+
+def tailscale():
+    while True:
+        try: t = json.loads(run("tailscale", "status", "--json") or "null")
+        except ValueError: t = None
+        if t is None and not any(os.access(os.path.join(d, "tailscale"), os.X_OK) for d in os.environ.get("PATH", "").split(":")): put("tailscale", {"state": "none", "self": "", "peers": []}); return
+        t = t or {"BackendState": "Stopped"}
+        put("tailscale", {"state": {"Running": "on", "Stopped": "off", "NeedsLogin": "login"}.get(t.get("BackendState"), "off"), "self": ((t.get("Self") or {}).get("TailscaleIPs") or [""])[0],
+                          "peers": sorted(({"name": p.get("HostName", "?"), "online": bool(p.get("Online")), "seen": "" if p.get("Online") else p.get("LastSeen", ""), "ip": (p.get("TailscaleIPs") or [""])[0]} for p in (t.get("Peer") or {}).values()),
+                                          key=lambda p: (not p["online"], p["name"]))})
+        ts_now.wait(20); ts_now.clear()
+
+
+_link = [0]
+_link_watch = []
+
+
+def link():
+    f = os.path.join(HOME, ".local/share/frost/link/phone.json")
+    try:
+        m = os.stat(f).st_mtime
+        if m != _link[0]: _link[0] = m; _link[1:] = [json.load(open(f))]
+        d = _link[1]; now = time.time(); fresh = now - d.get("received", 0) < 600
+        o = {k: d.get(k) for k in ("device", "battery", "media", "screentime_today")}
+        # its song, while the phone listens ("until", from frost-link 5): then its buttons work, too; and not
+        # beyond the song's end, should the phone be gone in the middle of it
+        t = o["media"]
+        if t and (now > (d["until"] if "until" in d else d.get("received", 0) + 200)
+                  or (t.get("playing") and t.get("duration") and t.get("position", 0) + now * 1000 - t.get("at", 0) > t["duration"] + 15000)): o["media"] = None
+        put("link", o if fresh else None)
+    except (OSError, ValueError, IndexError): put("link", None)
+
+
+# ---- how busy the computer is, for the System row; and the network's last two minutes for its card
+_cpu, _loads, _net, _hist = [0, 0], [], [0, 0, 0.0], []
+VIRTUAL = re.compile(r"lo$|docker|veth|br-|virbr|tun|tap|tailscale|wg")
+
+
+def usage():
+    v = [int(x) for x in open("/proc/stat").readline().split()[1:9]]; idle, total = v[3] + v[4], sum(v)
+    di, dt = idle - _cpu[0], total - _cpu[1]; _cpu[:] = idle, total
+    _loads.append(100 * (1 - di / dt) if dt else 0); del _loads[:-4]                       # over about a quarter of a minute
+    m = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith(("MemTotal", "MemAvailable"))}
+    d = os.statvfs(HOME); temp = 0
+    for h in glob.glob(SYS + "/class/hwmon/hwmon*"):
+        try:
+            if open(h + "/name").read().strip() in ("k10temp", "zenpower", "coretemp", "cpu_thermal"): temp = max(temp, int(open(h + "/temp1_input").read()) / 1000)
+        except (OSError, ValueError): pass
+    put("load", {"cpu": round(_loads[-1]), "busy": round(sum(_loads) / len(_loads)), "temp": round(temp), "mem": round(100 * (1 - m["MemAvailable"] / m["MemTotal"])), "disk": round(100 * (1 - d.f_bavail / (d.f_blocks - d.f_bfree + d.f_bavail)))})
+
+
+def traffic():
+    down = up = 0
+    for l in open("/proc/net/dev").readlines()[2:]:
+        n, v = l.split(":", 1)
+        if not VIRTUAL.match(n.strip()): v = v.split(); down += int(v[0]); up += int(v[8])
+    now = time.time(); dt = now - _net[2]
+    if _net[2] and dt > 0: _hist.append([max(0, round((down - _net[0]) / dt)), max(0, round((up - _net[1]) / dt))]); del _hist[:-60]
+    _net[:] = down, up, now
+
+
+# ---- the busiest apps, only when asked ----------------------------------------------
+def procs():
+    out = {}
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            s = open(f"/proc/{p}/stat").read(); n = s[s.index("(") + 1:s.rindex(")")]; r = s[s.rindex(")") + 2:].split()
+            out[p] = (n, int(r[11]) + int(r[12]), int(r[21]) * 4096)
+        except (OSError, ValueError, IndexError): pass
+    return out
+
+
+def nice(pid, n):
+    """a name you'd recognise: the program's own, not 'Isolated Web Co'"""
+    try: exe = os.path.basename(os.readlink(f"/proc/{pid}/exe")).replace(" (deleted)", "")
+    except OSError: return n
+    if re.fullmatch(r"python[\d.]*|node|bash|sh|electron\d*|java", exe):
+        try: a = open(f"/proc/{pid}/cmdline").read().split("\0"); return next((os.path.basename(x) for x in a[1:] if x and not x.startswith("-")), exe)[:24]
+        except OSError: return exe
+    return exe
+
+
+def top():
+    a = procs(); t = time.time(); time.sleep(.6); b = procs(); dt = time.time() - t; hz, cpus = os.sysconf("SC_CLK_TCK"), os.cpu_count() or 1
+    cpu, mem = {}, {}
+    for p, (n, ticks, rss) in b.items():
+        used = ticks - a[p][1] if p in a else 0
+        if used <= 0 and rss < 30 << 20: continue
+        k = nice(p, n); cpu[k] = cpu.get(k, 0) + used / hz / dt / cpus * 100; mem[k] = mem.get(k, 0) + rss
+    best = lambda d, n: sorted(d.items(), key=lambda x: -x[1])[:n]
+    return {"cpu": [{"name": k, "pct": round(v, 1)} for k, v in best(cpu, 3) if v >= .5], "mem": [{"name": k, "bytes": v} for k, v in best(mem, 3)], "net": list(_hist)}
+
+
+# ---- answering ----------------------------------------------------------------------
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_GET(self):
+        global last_hit
+        last_hit = time.time(); u = urlparse(self.path)
+        # for the widgets only: not for a web page that found the port
+        if self.headers.get("Origin") or not self.headers.get("Host", "").startswith("127.0.0.1"): self.send_error(403); return
+        if u.path == "/top": body = top()
+        elif u.path == "/state":
+            try: since = int(parse_qs(u.query).get("since", ["-1"])[0])
+            except ValueError: since = -1
+            with cond:
+                cond.wait_for(lambda: ver > since, timeout=WAIT)
+                # only what changed since then
+                body = {"ver": ver, "state": {k: v for k, v in state.items() if vers[k] > since or since > ver}}
+            last_hit = time.time()
+        else: self.send_error(404); return
+        b = json.dumps(body).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers()
+        try: self.wfile.write(b)
+        except OSError: pass
+    def log_message(self, *a): pass
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer): daemon_threads = True; allow_reuse_address = True
+
+
+def main():
+    try: srv = Server(("127.0.0.1", PORT), Handler)
+    except OSError: return                                                 # already running
+    loop = GLib.MainLoop()
+    guard(dbus_start); guard(downloads); guard(link); guard(usage); put("wake", 0)
+    for f in (audio_loop, pactl_watch, pipewire_watch, tailscale): thread(f)
+    thread(srv.serve_forever)
+    last = [time.time()]
+    def tick(n=[0]):
+        n[0] += 1; now = time.time()
+        if now - last[0] > 60: wake()                                      # the clock jumped: we slept
+        last[0] = now
+        guard(downloads); guard(traffic)
+        if n[0] % 2 == 0: guard(camera); guard(usage)
+        if n[0] % 3 == 0: guard(battery); guard(link)
+        if n[0] % 20 == 0: soon(network); soon(phone); soon(brightness)     # in case a signal was missed
+        if now - last_hit > IDLE: loop.quit()
+        return True
+    GLib.timeout_add(2000, tick)
+    loop.run()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *a: os._exit(0))
+    main()

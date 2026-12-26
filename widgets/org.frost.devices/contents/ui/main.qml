@@ -1,19 +1,20 @@
 // Device Ecosystem, in the Quick Controls style: three glass modules.
 //   This laptop   how it's online (Wi-Fi / Ethernet, network name) and its local IP
 //   Phone         your KDE Connect phone: reachable or not, battery, and round
-//                 buttons to send it a file or ring it
+//                 buttons to send it files or what you copied, and to ring it
 //   Tailscale     your private network: this laptop's address and up to three of
-//                 your other devices (online with their address, or last seen)
-// A red bubble means connected. Click an address to copy it. Drag files onto
+//                 your other devices (online with their address, or last seen); click
+//                 its bubble to switch it on or off
+// A light bubble means connected. Click an address to copy it. Drag files onto
 // the phone module to send them (like AirDrop).
-// A small helper script collects everything in one read-only pass every 20 seconds.
+// Everything comes live from Frost's helper.
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Controls as QQC2
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
-import org.kde.plasma.plasma5support as P5Support
+import "../../../../../frost/bus"
 import org.kde.kirigami as Kirigami
 
 PlasmoidItem {
@@ -21,66 +22,42 @@ PlasmoidItem {
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     preferredRepresentation: fullRepresentation
 
-    property var st: ({ net: {}, phones: [], tailscale: { state: "…", peers: [] } })
-    readonly property string helper: "bash " + shq(Qt.resolvedUrl("../code/status.sh").toString().replace("file://", ""))
-    function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
     function ago(iso) {
         if (!iso) return "offline"
         const m = Math.round((Date.now() - new Date(iso)) / 60000)
         return m < 1 ? "just now" : m < 60 ? m + "m ago" : m < 1440 ? Math.round(m / 60) + "h ago" : Math.round(m / 1440) + "d ago"
     }
 
-    // the phone to show: the first reachable one, else the first paired one
-    readonly property var phone: (st.phones || []).find(p => p.reachable) || (st.phones || [])[0] || null
-    // Frost Link (extras/link): the phone's battery, music and screen time over Tailscale
-    readonly property var fl: st.frost && st.frost.fresh ? st.frost : null
-    readonly property bool kdcOn: !!root.phone && root.phone.reachable
-    readonly property int phonePct: kdcOn ? root.phone.battery : (fl && fl.battery ? fl.battery.pct : -1)
-    readonly property bool phoneCharging: kdcOn ? root.phone.charging : !!(fl && fl.battery && fl.battery.charging)
+    // the phone to show (the reachable ones come first), and what it told Frost Link over Tailscale: battery, music, screen time
+    readonly property var phone: Sys.phone.length ? Sys.phone[0] : null
+    readonly property var fl: Sys.link
+    readonly property bool kdcOn: !!phone && phone.reachable
+    readonly property int phonePct: kdcOn && phone.battery >= 0 ? phone.battery : fl && fl.battery ? fl.battery.pct : -1
+    readonly property bool phoneCharging: kdcOn && phone.battery >= 0 ? phone.charging : !!(fl && fl.battery && fl.battery.charging)
     function dur(secs) {
         secs = Math.round(secs || 0)
         const h = Math.floor(secs / 3600), m = Math.floor(secs % 3600 / 60)
         return h ? h + "h " + (m < 10 ? "0" : "") + m + "m" : m + "m"
     }
-    readonly property bool online: !!(st.net && st.net.ip)
-    readonly property bool tsOn: st.tailscale.state === "Running"
-
-    P5Support.DataSource {
-        id: exec
-        engine: "executable"
-        onNewData: (src, data) => {
-            if (src === root.helper) { try { root.st = JSON.parse(data["stdout"]) } catch (e) {} }
-            else if (!src.startsWith("printf")) poll.restart()
-            disconnectSource(src)
-        }
-    }
-    Timer { id: poll; interval: 20000; running: true; repeat: true; triggeredOnStart: true; onTriggered: exec.connectSource(root.helper) }
+    readonly property bool online: Sys.net.connected && Sys.net.ip !== ""
+    readonly property var ts: Sys.tailscale
+    readonly property bool tsOn: ts.state === "on"
 
     property string copied: ""                   // the address just copied, for a moment
     Timer { id: copiedTimer; interval: 1400; onTriggered: root.copied = "" }
-    function copy(text) {
-        if (!text) return
-        exec.connectSource("printf %s " + shq(text) + " | wl-copy")
-        copied = text; copiedTimer.restart()
-    }
+    function copy(text) { if (text) { Sys.run("printf %s " + Sys.q(text) + " | wl-copy"); copied = text; copiedTimer.restart() } }
 
-    property string sendTo: ""
-    property int sent: 0                         // files just dropped on the phone, for a moment
-    Timer { id: sentTimer; interval: 1800; onTriggered: root.sent = 0 }
-    FileDialog {
-        id: picker
-        title: "Send a file to your phone"
-        onAccepted: exec.connectSource("kdeconnect-cli -d " + root.shq(root.sendTo) + " --share " + root.shq(selectedFile.toString().replace("file://", "")))
+    // straight to KDE Connect; addresses, not paths, so any file name works
+    function ask(what, method, arg) { if (phone) Sys.run("qdbus6 org.kde.kdeconnect /modules/kdeconnect/devices/" + phone.id + "/" + what + " org.kde.kdeconnect.device." + what + "." + method + (arg ? " " + Sys.q(arg) : "")) }
+    property string did: ""                      // what was just sent, for a moment
+    Timer { id: didTimer; interval: 1800; onTriggered: root.did = "" }
+    function tell(t) { did = t; didTimer.restart() }
+    function send(urls) {
+        const f = urls.map(u => String(u)).filter(u => u.startsWith("file://"))
+        for (const u of f) ask("share", "shareUrl", u)
+        if (f.length) tell((f.length === 1 ? "Sent to " : f.length + " files sent to ") + phone.name)
     }
-
-    // for testing on its own: `plasmawindowed org.frost.devices frost-shot:/path.png`
-    Timer {
-        interval: 4000; running: Qt.application.name === "plasmawindowed"
-        onTriggered: {
-            const shot = Qt.application.arguments.find(x => x.startsWith("frost-shot:"))
-            if (shot) root.fullRepresentationItem.grabToImage(r => { r.saveToFile(shot.slice(11)); Qt.quit() })
-        }
-    }
+    FileDialog { id: picker; title: "Send files to your phone"; fileMode: FileDialog.OpenFiles; onAccepted: root.send(selectedFiles.map(u => u)) }
 
     fullRepresentation: GlassCard {
         id: card
@@ -146,8 +123,8 @@ PlasmoidItem {
             property string icon
             property string tip
             signal hit()
-            implicitWidth: 32; implicitHeight: 32
-            radius: 16
+            implicitWidth: 28; implicitHeight: 28
+            radius: 14
             color: acM.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.12)
             scale: acM.pressed ? 0.9 : 1
             opacity: enabled ? 1 : 0.35
@@ -164,26 +141,26 @@ PlasmoidItem {
 
             // ---- this laptop
             Module {
-                Layout.preferredWidth: 156; Layout.fillHeight: true
+                Layout.preferredWidth: 138; Layout.fillHeight: true
                 ColumnLayout {
                     anchors { fill: parent; margins: 12 }
                     spacing: 0
                     Head {
                         Layout.fillWidth: true
                         icon: !root.online ? "network-offline-symbolic"
-                              : root.st.net.kind === "Wi-Fi" ? "network-wireless-symbolic" : "network-wired-symbolic"
+                              : Sys.net.kind === "Wi-Fi" ? "network-wireless-symbolic" : "network-wired-symbolic"
                         on: root.online
                         title: "This laptop"
-                        sub: root.online ? root.st.net.kind : "Offline"
+                        sub: !root.online ? "Offline" : Sys.net.login ? "Needs a sign-in" : !Sys.net.online ? "No internet" : Sys.net.kind
                     }
                     Item { Layout.fillHeight: true }
                     Text {
-                        visible: root.online && !!root.st.net.name
-                        text: root.st.net.name || ""
+                        visible: root.online && Sys.net.name !== ""
+                        text: Sys.net.name
                         color: c.text; font.pixelSize: 12
                         elide: Text.ElideRight; Layout.fillWidth: true; textFormat: Text.PlainText
                     }
-                    Address { visible: root.online; value: root.st.net.ip || ""; Layout.fillWidth: true }
+                    Address { visible: root.online; value: Sys.net.ip; Layout.fillWidth: true }
                     Text { visible: !root.online; text: "No network"; color: c.muted; font.pixelSize: 12 }
                 }
             }
@@ -191,7 +168,7 @@ PlasmoidItem {
             // ---- phone (KDE Connect); drop files on it to send them
             Module {
                 id: phoneMod
-                Layout.preferredWidth: 176; Layout.fillHeight: true
+                Layout.preferredWidth: 198; Layout.fillHeight: true
                 readonly property bool reachable: !!root.phone && root.phone.reachable
                 border.width: drop.containsDrag ? 2 : 0
                 border.color: reachable ? c.accent : c.subtle
@@ -201,21 +178,14 @@ PlasmoidItem {
                     id: drop
                     anchors.fill: parent
                     keys: ["text/uri-list"]
-                    onDropped: (d) => {
-                        if (!phoneMod.reachable || !d.hasUrls) return
-                        const files = d.urls.map(u => String(u)).filter(u => u.startsWith("file://"))
-                        for (const f of files)
-                            exec.connectSource("kdeconnect-cli -d " + root.shq(root.phone.id) + " --share " + root.shq(decodeURIComponent(f.replace("file://", ""))))
-                        if (files.length) { root.sent = files.length; sentTimer.restart() }
-                        d.acceptProposedAction()
-                    }
+                    onDropped: (d) => { if (phoneMod.reachable && d.hasUrls) { root.send(Array.from(d.urls)); d.acceptProposedAction() } }
                 }
                 Rectangle {   // "drop to send" over the module while something is dragged onto it
                     anchors.fill: parent
                     radius: parent.radius
                     z: 5
-                    color: phoneMod.reachable ? Qt.rgba(242/255, 29/255, 67/255, 0.88) : Qt.rgba(0.1, 0.1, 0.12, 0.92)
-                    opacity: drop.containsDrag || root.sent > 0 ? 1 : 0
+                    color: phoneMod.reachable ? c.accent : "#262626"
+                    opacity: drop.containsDrag || root.did !== "" ? 1 : 0
                     visible: opacity > 0.01
                     Behavior on opacity { NumberAnimation { duration: 160 } }
                     ColumnLayout {
@@ -223,14 +193,13 @@ PlasmoidItem {
                         spacing: 6
                         Kirigami.Icon {
                             Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: 28; Layout.preferredHeight: 28
-                            isMask: true; color: "white"
-                            source: root.sent > 0 ? "dialog-ok-apply-symbolic" : phoneMod.reachable ? "document-send-symbolic" : "smartphone-symbolic"
+                            isMask: true; color: phoneMod.reachable ? c.textOnAccent : c.text
+                            source: root.did !== "" ? "dialog-ok-apply-symbolic" : phoneMod.reachable ? "document-send-symbolic" : "smartphone-symbolic"
                         }
                         Text {
                             Layout.alignment: Qt.AlignHCenter
-                            text: root.sent > 0 ? (root.sent === 1 ? "Sent to " : root.sent + " files sent to ") + (root.phone ? root.phone.name : "phone")
-                                  : phoneMod.reachable ? "Drop to send" : "Phone not connected"
-                            color: "white"; font.pixelSize: 12; font.weight: Font.DemiBold
+                            text: root.did !== "" ? root.did : phoneMod.reachable ? "Drop to send" : "Phone not connected"
+                            color: phoneMod.reachable ? c.textOnAccent : c.text; font.pixelSize: 12; font.weight: Font.DemiBold
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap; Layout.maximumWidth: phoneMod.width - 24
                         }
@@ -306,16 +275,9 @@ PlasmoidItem {
                             wrapMode: Text.WordWrap; maximumLineCount: 2
                         }
                         Item { Layout.fillWidth: true; visible: root.kdcOn || !!root.fl }
-                        Action {
-                            visible: !!root.phone && root.phone.reachable
-                            icon: "document-send-symbolic"; tip: "Send a file"
-                            onHit: { root.sendTo = root.phone.id; picker.open() }
-                        }
-                        Action {
-                            visible: !!root.phone && root.phone.reachable
-                            icon: "audio-volume-high-symbolic"; tip: "Ring it"
-                            onHit: exec.connectSource("kdeconnect-cli -d " + root.shq(root.phone.id) + " --ring")
-                        }
+                        Action { visible: root.kdcOn; icon: "document-send-symbolic"; tip: "Send files"; onHit: picker.open() }
+                        Action { visible: root.kdcOn; icon: "edit-paste-symbolic"; tip: "Send what you copied"; onHit: { root.ask("clipboard", "sendClipboard"); root.tell("Clipboard sent") } }
+                        Action { visible: root.kdcOn; icon: "audio-volume-high-symbolic"; tip: "Ring it"; onHit: { root.ask("findmyphone", "ring"); root.tell("Ringing…") } }
                     }
                 }
             }
@@ -329,19 +291,19 @@ PlasmoidItem {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
-                        Bubble { icon: "network-vpn-symbolic"; on: root.tsOn }
+                        Bubble { icon: "network-vpn-symbolic"; on: root.tsOn; opacity: root.ts.state === "none" ? 0.4 : 1
+                                 MouseArea { anchors.fill: parent; enabled: root.ts.state !== "none"; cursorShape: Qt.PointingHandCursor; onClicked: Sys.run(root.tsOn ? "tailscale down" : "tailscale up --timeout 20s") } }
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 0
                             Text { text: "Tailscale"; color: c.text; font.pixelSize: 13; font.weight: Font.DemiBold }
-                            Address { visible: root.tsOn; value: root.st.tailscale.self || ""; Layout.fillWidth: true }
+                            Address { visible: root.tsOn; value: root.ts.self; Layout.fillWidth: true }
                             Text { visible: !root.tsOn; color: c.muted; font.pixelSize: 11
-                                   text: root.st.tailscale.state === "Absent" ? "Not installed"
-                                         : root.st.tailscale.state === "Stopped" ? "Off" : root.st.tailscale.state }
+                                   text: ({ none: "Not installed", off: "Off", login: "Needs a sign-in" })[root.ts.state] || "…" }
                         }
                     }
                     Item { Layout.fillHeight: true }
                     Repeater {   // your other devices, online first
-                        model: root.tsOn ? root.st.tailscale.peers.slice().sort((a, b) => b.online - a.online).slice(0, 3) : []
+                        model: root.tsOn ? root.ts.peers.slice(0, 3) : []
                         RowLayout {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 18
@@ -350,12 +312,12 @@ PlasmoidItem {
                             Text { text: modelData.name; color: modelData.online ? c.text : c.muted; font.pixelSize: 12
                                    elide: Text.ElideRight; Layout.fillWidth: true; textFormat: Text.PlainText }
                             Address { visible: modelData.online; value: modelData.ip || "" }
-                            Text { visible: !modelData.online; text: root.ago(modelData.lastSeen)
+                            Text { visible: !modelData.online; text: root.ago(modelData.seen)
                                    color: c.muted; font.family: c.mono; font.pixelSize: 11 }
                         }
                     }
                     Text {
-                        visible: root.tsOn && root.st.tailscale.peers.length === 0
+                        visible: root.tsOn && root.ts.peers.length === 0
                         text: "No other devices"; color: c.muted; font.pixelSize: 11
                     }
                 }

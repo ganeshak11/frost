@@ -25,6 +25,24 @@
   through Frost Link when KDE Connect isn't connected.
 - Calendar & Agenda shows the phone's events, and its own events reach the phone.
 - Frost Notes reloads a note changed on disk (by the sync), unless you are editing it.
+- **One light helper** (`widgets/helper/frostd`) tells every widget what changed, instead of each of
+  them asking every few seconds: about a third less work when idle, next to none while a window
+  covers the desktop.
+- **The phone's music** on the Music card, live, with working buttons and a "Phone" / "Laptop" label.
+- Spotlight: `timer 10 tea`, `add fri 5pm Dentist`, `focus`, `mood ivory`. Results no longer overlap
+  when you type fast.
+- Calendar & Agenda understands plain words and shows what it understood; the list scrolls; deleting
+  can be undone.
+- Dynamic Island: the buttons and replies of notifications, named timers with Again / +5 min, pause and
+  stop for the focus timer, weather, next event and battery time in the overview, Power saver at low battery.
+- System Observatory: busiest apps, what is wrong, battery time, and the backup's problems by name.
+- Dock: goes through an app's windows by click or wheel, and lists them in its menu.
+- Weather keeps its last answer for a restart without internet and asks again as soon as you're online;
+  its settings find a town by name.
+- Fixed: Night Light did nothing without a schedule; System Settings and Screenshot worked only once
+  while that app was open; some open Wi-Fi networks asked for a password; files with spaces couldn't be
+  sent to the phone from the file dialog; the island could open by itself at login; the week in Screen
+  Time ran out of its card.
 - Desktop layout: the right side is one column (Observatory; Agenda beside Quick Controls; Screen
   Time), keeping the middle of the wallpaper clear. `desktop.sh` runs again (a quote in a comment
   had broken it) and finds the desktop even while Plasma reports it on screen -1.

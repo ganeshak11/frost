@@ -7,6 +7,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.coreaddons as KCoreAddons
 import org.kde.plasma.plasma5support as P5Support
+import "../../../../../frost/bus"
 
 PlasmoidItem {
     id: root
@@ -15,6 +16,7 @@ PlasmoidItem {
 
     property date now: new Date()
     readonly property bool h24: Plasmoid.configuration.use24h
+    Binding { target: Bus; property: "h24"; value: root.h24 }      // every other time on the screen follows
     readonly property string firstName: (kuser.fullName || kuser.loginName).split(" ")[0]
 
     KCoreAddons.KUser { id: kuser }

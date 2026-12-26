@@ -13,7 +13,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Window
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
-import org.kde.plasma.plasma5support as P5Support
+import "../../../../../frost/bus"
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.networkmanagement as PlasmaNM
 import org.kde.bluezqt as BluezQt
@@ -39,11 +39,11 @@ PlasmoidItem {
         win.visible ? close() : open()
     }
     Connections { target: Plasmoid; function onActivated() { root.toggle() } }
+    Connections { target: Bus; function onOpenControlCentre() { root.toggle() } }
     onExpandedChanged: (on) => { if (on) { root.toggle(); Qt.callLater(() => root.expanded = false) } }
     property string page: "main"        // main, wifi, bluetooth, audio
     function open() {
         page = "main"
-        refresh()
         win.visible = true
         win.requestActivate()
         panel.forceActiveFocus()
@@ -74,58 +74,11 @@ PlasmoidItem {
         const b = c[0].battery ? c[0].battery.percentage : -1
         return c[0].name + (b >= 0 ? "  ·  " + b + "%" : "")
     }
-    property string ssid: ""
-    readonly property string wifiWhat: !nm.wirelessEnabled ? "Off" : ssid || "Not connected"
+    readonly property string wifiWhat: !nm.wirelessEnabled ? "Off" : !Sys.net.connected || Sys.net.kind !== "Wi-Fi" ? "Not connected" : Sys.net.name + (Sys.net.login ? "  ·  needs a sign-in" : !Sys.net.online ? "  ·  no internet" : "")
     readonly property bool dndOn: notif.notificationsInhibitedUntil !== undefined
                                   && !isNaN(notif.notificationsInhibitedUntil) && notif.notificationsInhibitedUntil > new Date()
-    property bool nightOn: false
-    property string tsState: "…"
+    readonly property string tsState: Sys.tailscale.state
     Levels { id: lv; active: win.visible }   // live volume, mic, brightness (see Levels.qml)
-
-    readonly property string qd: "qdbus6 org.kde.KWin /org/kde/KWin/NightLight org.freedesktop.DBus.Properties.Get org.kde.KWin.NightLight "
-    readonly property string cmdSsid: "nmcli -t -f TYPE,NAME connection show --active | sed -n 's/^802-11-wireless://p' | head -1"
-    readonly property string cmdNight: "echo $(" + qd + "enabled) $(" + qd + "inhibited)"
-    readonly property string cmdTs: "command -v tailscale >/dev/null || { echo none; exit; }; tailscale status >/dev/null 2>&1 && echo on || echo off"
-    function refresh() { exec.run(cmdNight); exec.run(cmdTs); exec.run(cmdSsid) }
-
-    P5Support.DataSource {
-        id: exec
-        engine: "executable"
-        onNewData: (src, data) => {
-            const out = (data["stdout"] || "").trim()
-            if (src === root.cmdNight) {
-                const p = out.split(/\s+/); root.nightOn = p[0] === "true" && p[1] !== "true"
-            } else if (src === root.cmdSsid) {
-                root.ssid = out
-            } else if (src === root.cmdTs) {
-                root.tsState = out
-            } else if (src.startsWith("qdbus6 org.kde.kglobalaccel")) {
-                nightCheck.restart()
-            } else if (src.startsWith("tailscale ")) {
-                exec.run(root.cmdTs)
-            }
-            disconnectSource(src)
-        }
-        function run(c) { connectSource(c) }
-    }
-    Timer { interval: 3000; running: win.visible; repeat: true; onTriggered: { exec.run(root.cmdNight); exec.run(root.cmdSsid) } }
-    Timer { id: nightCheck; interval: 600; onTriggered: exec.run(root.cmdNight) }
-
-    // for testing on its own: `plasmawindowed org.frost.controlcentre frost-test:main|wifi|bluetooth|audio [frost-shot:/path.png]`
-    Timer {
-        interval: 1500; running: Qt.application.name === "plasmawindowed"
-        onTriggered: {
-            const args = Qt.application.arguments
-            const a = args.find(x => x.startsWith("frost-test:"))
-            if (!a) return
-            root.ready = true; root.open(); root.page = a.slice(11) || "main"
-            if (args.find(x => x.startsWith("frost-shot:"))) shotTimer.start()
-        }
-    }
-    Timer {
-        id: shotTimer; interval: 3500
-        onTriggered: panel.grabToImage(r => { r.saveToFile(Qt.application.arguments.find(x => x.startsWith("frost-shot:")).slice(11)); Qt.quit() })
-    }
 
     // ---- pieces
     readonly property rect scr: Plasmoid.containment && Plasmoid.containment.screenGeometry.width > 0
@@ -203,7 +156,7 @@ PlasmoidItem {
         RowLayout {
             anchors { fill: parent; leftMargin: 12; rightMargin: 10 }
             spacing: 10
-            Kirigami.Icon { source: tl.icon; isMask: true; color: tl.on ? st.accent : st.text
+            Kirigami.Icon { source: tl.icon; isMask: true; color: tl.on ? "white" : st.text
                             Layout.preferredWidth: 20; Layout.preferredHeight: 20 }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 0
@@ -345,9 +298,9 @@ PlasmoidItem {
                                 Layout.fillWidth: true
                                 visible: root.tsState !== "none"
                                 icon: "network-vpn"; label: "Tailscale"; hasList: false
-                                sub: root.tsState === "on" ? "Connected" : root.tsState === "off" ? "Off" : "…"
+                                sub: ({ on: "Connected", off: "Off", login: "Needs a sign-in" })[root.tsState] || "…"
                                 on: root.tsState === "on"
-                                onToggled: exec.run(root.tsState === "on" ? "tailscale down" : "tailscale up")
+                                onToggled: Sys.run(root.tsState === "on" ? "tailscale down" : "tailscale up --timeout 20s")
                             }
                         }
                     }
@@ -367,8 +320,8 @@ PlasmoidItem {
                         }
                         Tile {
                             Layout.fillWidth: true; Layout.fillHeight: true
-                            icon: "redshift-status-on"; label: "Night Light"; sub: root.nightOn ? "On" : "Off"; on: root.nightOn
-                            onHit: exec.run('qdbus6 org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component.invokeShortcut "Toggle Night Color"')
+                            icon: "redshift-status-on"; label: "Night Light"; sub: Sys.nightOn ? "On" : "Off"; on: Sys.nightOn
+                            onHit: Sys.toggleNight()
                         }
                     }
                 }
@@ -429,11 +382,11 @@ PlasmoidItem {
                     Layout.fillWidth: true
                     Layout.leftMargin: 4; Layout.rightMargin: 4
                     spacing: 8
-                    Text { text: Qt.formatDate(new Date(), "dddd, d MMMM"); color: st.muted; font.pixelSize: 11; Layout.fillWidth: true }
+                    Text { text: (win.visible, Qt.formatDate(new Date(), "dddd, d MMMM")); color: st.muted; font.pixelSize: 11; Layout.fillWidth: true }
                     Bubble { implicitWidth: 30; implicitHeight: 30; icon: "configure"
-                             onHit: { exec.run("systemsettings"); root.close() } }
+                             onHit: { Sys.settings(); root.close() } }
                     Bubble { implicitWidth: 30; implicitHeight: 30; icon: "system-shutdown"
-                             onHit: { root.close(); exec.run("qdbus6 org.kde.LogoutPrompt /LogoutPrompt promptAll") } }
+                             onHit: { root.close(); Sys.run("qdbus6 org.kde.LogoutPrompt /LogoutPrompt promptAll") } }
                 }
             }
 
@@ -470,7 +423,7 @@ PlasmoidItem {
                     text: ({ wifi: "Network Settings…", bluetooth: "Bluetooth Settings…", audio: "Sound Settings…" })[root.page] || ""
                     color: lm.containsMouse ? st.accent : st.muted; font.pixelSize: 12
                     MouseArea { id: lm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: { exec.run("systemsettings " + parent.kcm[root.page]); root.close() } }
+                                onClicked: { Sys.settings(parent.kcm[root.page]); root.close() } }
                 }
             }
         }

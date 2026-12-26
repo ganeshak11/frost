@@ -9,6 +9,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
+import "../../../../../frost/bus"
 
 PlasmoidItem {
     id: root
@@ -51,6 +52,7 @@ PlasmoidItem {
         }
     }
     Timer { interval: 60000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.refresh() }
+    Connections { target: Sys; function onWakeChanged() { root.refresh() } }
 
     fullRepresentation: GlassCard {
         Layout.minimumWidth: 300; Layout.preferredWidth: 320
@@ -61,7 +63,7 @@ PlasmoidItem {
 
         ColumnLayout {
             anchors { fill: parent; margins: st.pad }
-            spacing: 12
+            spacing: 10
 
             RowLayout {
                 Layout.fillWidth: true
@@ -139,12 +141,15 @@ PlasmoidItem {
 
             Rectangle { Layout.fillWidth: true; height: 1; color: st.faint }
 
-            // top apps
-            ColumnLayout {
+            // top apps: as many as fit, so the week below stays on the card
+            Item {
+                id: appsBox
                 Layout.fillWidth: true; Layout.fillHeight: true
+            ColumnLayout {
+                width: parent.width
                 spacing: 9
                 Repeater {
-                    model: root.apps
+                    model: root.apps.slice(0, Math.max(1, Math.floor((appsBox.height + 9) / 32)))
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
@@ -177,7 +182,7 @@ PlasmoidItem {
                           ? "The tracker isn't running. Install it with extras/screentime/install.sh."
                           : "Counting from now. Your apps show up here after a minute of use."
                 }
-                Item { Layout.fillHeight: true }
+            }
             }
 
             // last seven days

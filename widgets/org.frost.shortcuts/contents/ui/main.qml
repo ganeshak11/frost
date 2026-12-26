@@ -9,6 +9,7 @@ import QtQuick.Window
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
+import "../../../../../frost/bus"
 
 PlasmoidItem {
     id: root
@@ -29,6 +30,7 @@ PlasmoidItem {
         win.visible ? close() : open()
     }
     Connections { target: Plasmoid; function onActivated() { root.toggle() } }
+    Connections { target: Bus; function onOpenSheet() { root.toggle() } }
     onExpandedChanged: (on) => { if (on) { root.toggle(); Qt.callLater(() => root.expanded = false) } }
     function open() {
         exec.connectSource(cmd)
@@ -73,21 +75,6 @@ PlasmoidItem {
         // "Meta++" would be Meta and the + key
         const parts = combo.endsWith("++") ? combo.slice(0, -2).split("+").concat(["+"]) : combo.split("+")
         return parts.filter(p => p.length).map(cap)
-    }
-
-    // for testing on its own: `plasmawindowed org.frost.shortcuts frost-test [frost-shot:/path.png]`
-    Timer {
-        interval: 1500; running: Qt.application.name === "plasmawindowed"
-        onTriggered: {
-            const args = Qt.application.arguments
-            if (!args.includes("frost-test")) return
-            root.ready = true; root.open()
-            if (args.find(x => x.startsWith("frost-shot:"))) shotTimer.start()
-        }
-    }
-    Timer {
-        id: shotTimer; interval: 2500
-        onTriggered: sheet.grabToImage(r => { r.saveToFile(Qt.application.arguments.find(x => x.startsWith("frost-shot:")).slice(11)); Qt.quit() })
     }
 
     readonly property rect scr: Plasmoid.containment && Plasmoid.containment.screenGeometry.width > 0

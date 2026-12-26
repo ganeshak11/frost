@@ -27,7 +27,8 @@ ColumnLayout {
     function open(m) {
         if (m.ConnectionState === PlasmaNM.Enums.Activated) { handler.deactivateConnection(m.ConnectionPath, m.DevicePath); return }
         if (m.Uuid) handler.activateConnection(m.ConnectionPath, m.DevicePath, m.SpecificPath)
-        else if (m.SecurityType === PlasmaNM.Enums.NoneSecurity || m.SecurityType === PlasmaNM.Enums.OWE)
+        // open ones report "none" or "unknown", depending on the adapter: only a known kind of lock needs a password
+        else if (m.SecurityType <= PlasmaNM.Enums.NoneSecurity || m.SecurityType === PlasmaNM.Enums.OWE)
             handler.addAndActivateConnection(m.DevicePath, m.SpecificPath)
         else { askFor = m.ItemUniqueName; return }
         askFor = ""

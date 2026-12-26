@@ -9,6 +9,7 @@ import QtQuick.Layouts
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.kirigami as Kirigami
+import "../../../../../frost/bus"
 
 PlasmoidItem {
     id: root
@@ -18,45 +19,46 @@ PlasmoidItem {
     property var summary: null  // not "data": every Item already has a data property
     property string status: "Loading…"
 
-    // for testing on its own:
-    //   plasmawindowed org.frost.observe frost-api:<url> frost-token:<token> [frost-shot:/path.png]
-    function arg(prefix) {
-        const a = Qt.application.arguments.find(x => x.startsWith(prefix))
-        return a ? a.slice(prefix.length) : ""
-    }
-    readonly property string baseUrl: (arg("frost-api:") || Plasmoid.configuration.url || "").replace(/\/+$/, "")
-    readonly property string token: arg("frost-token:") || Plasmoid.configuration.token || ""
+    readonly property string baseUrl: (Plasmoid.configuration.url || "").replace(/\/+$/, "")
+    readonly property string token: Plasmoid.configuration.token || ""
 
+    property var req: null
+    property double at: 0
     function refresh() {
+        asked = baseUrl + token
         if (!baseUrl || !token) { status = "Add the dashboard token in the settings"; return }
+        if (req) { const o = req; req = null; o.abort() }
         const xhr = new XMLHttpRequest()
+        req = xhr
         xhr.onreadystatechange = () => {
-            if (xhr.readyState !== XMLHttpRequest.DONE) return
+            if (xhr.readyState !== XMLHttpRequest.DONE || xhr !== root.req) return
+            root.req = null
             if (xhr.status === 200) {
-                try { root.summary = JSON.parse(xhr.responseText); root.status = ""; timer.interval = 60000 }
+                try { root.summary = JSON.parse(xhr.responseText); root.status = ""; root.at = Date.now(); timer.interval = 60000 }
                 catch (e) { root.status = "Bad data" }
             } else {
+                if (xhr.status === 401) root.summary = null
                 root.status = xhr.status === 401 ? "Token rejected"
                             : xhr.status === 503 ? "Token not set on the dashboard"
-                            : (root.summary ? "" : "Offline")
-                timer.interval = 2 * 60000
+                            : "Offline"
+                timer.interval = xhr.status ? 2 * 60000 : 20000      // no connection: look again soon
             }
         }
         xhr.open("GET", baseUrl + "/api/widget/summary")
         xhr.setRequestHeader("Authorization", "Bearer " + token)
-        xhr.send()
+        xhr.send(); stuck.restart()
     }
-    Timer { id: timer; interval: 60000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.refresh() }
+    Timer { id: stuck; interval: 20000; onTriggered: if (root.req) { const o = root.req; root.req = null; o.abort(); root.status = "Offline"; timer.interval = 20000 } }
+    Connections { target: Sys; function onOnline() { root.refresh() } }
+    Timer { id: timer; interval: 60000; running: true; repeat: true; onTriggered: root.refresh() }
+    Component.onCompleted: refresh()
     // new address or token in the settings: try straight away
-    Timer { id: configChanged; interval: 800; onTriggered: root.refresh() }
+    property string asked: ""
+    Timer { id: configChanged; interval: 800; onTriggered: if (root.baseUrl + root.token !== root.asked) root.refresh() }
     Connections {
         target: Plasmoid.configuration
         function onUrlChanged() { configChanged.restart() }
         function onTokenChanged() { configChanged.restart() }
-    }
-    Timer {
-        interval: 3500; running: Qt.application.name === "plasmawindowed" && root.arg("frost-shot:") !== ""
-        onTriggered: root.fullRepresentationItem.grabToImage(r => { r.saveToFile(root.arg("frost-shot:")); Qt.quit() })
     }
 
     function change(now, before) {

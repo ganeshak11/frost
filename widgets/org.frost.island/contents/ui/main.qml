@@ -6,21 +6,22 @@
 //   music        artwork + live beat bars (any MPRIS player)
 //   focus        timer icon + countdown from the Frost Focus widget
 //   recording    red dot + elapsed time while the screen is recorded / shared
-//   timer        countdown you start from the island (stopwatch counts up)
+//   timer        countdown started here or from Spotlight (stopwatch counts up)
 //   transfers    Dolphin / KIO copies and moves, Firefox / Brave downloads
 //   two at once  the most important one in the pill, the next as a bubble
 //   privacy      green dot = camera in use, orange dot = microphone in use
 // Events briefly expand it into a banner, then it shrinks back:
-//   notifications (click to open, hover to keep it), charger plugged in
-//   (a wide pill whose battery fills up) or out, a screenshot (thumbnail: drag
-//   it anywhere, click to open, Copy / Show in Folder), low battery, Bluetooth device connected, Do Not Disturb on/off,
-//   timer finished, download finished, rain expected within the hour
-// Click the pill to expand it: full music player, big focus timer, or (when
-// idle) date, battery, devices and your latest notifications. It collapses
-// when the pointer leaves it.
-// Volume, brightness, mute and other on-screen displays slide out of the pill
-// as a level bar (through the Frost OSD bridge, widgets/osd-bridge), and new
-// banners make a soft sound unless Do Not Disturb is on.
+//   notifications (with their own buttons, and a place to reply when the app offers one;
+//   click to open, hover to keep it), charger plugged in (a wide pill whose battery fills up)
+//   or out, low battery (with a button for the power saver), a screenshot (thumbnail: drag it
+//   anywhere, click to open, Copy / Show in Folder), Bluetooth device connected, Do Not Disturb
+//   on/off, timer finished, download finished, and what other cards announce (rain, reminders)
+// Click the pill to expand it: full music player, big focus timer (pause, stop), or (when
+// idle) date, weather, what's next, battery, devices, timers and your latest notifications.
+// It collapses when the pointer leaves it; opened with its shortcut, it waits for the pointer first.
+// Volume, brightness, mute and other on-screen displays slide out of the pill as a level bar
+// (through the Frost OSD bridge, widgets/osd-bridge), and new banners make a soft sound unless
+// Do Not Disturb is on. System state comes live from Frost's helper (Sys), never by polling.
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
@@ -31,6 +32,8 @@ import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.private.mpris as Mpris
 import org.kde.notificationmanager as NotificationManager
+import org.kde.bluezqt as BluezQt
+import "../../../../../frost/bus"
 
 PlasmoidItem {
     id: root
@@ -44,17 +47,18 @@ PlasmoidItem {
     // either one toggles the island, the guard stops them cancelling out
     property double lastToggle: 0
     function toggleOpen() {
-        if (Date.now() - lastToggle < 400) return
+        if (!ready || Date.now() - lastToggle < 400) return      // (Plasma also "opens" it once at every start)
         lastToggle = Date.now()
-        current ? nextBanner() : (isOpen = !isOpen)
+        current ? nextBanner() : (visited = false, isOpen = !isOpen)
     }
     Connections { target: Plasmoid; function onActivated() { root.toggleOpen() } }
-    // the Control Centre (org.frost.controlcentre) sits beside the island in the
-    // same panel: right-click or scroll down on the pill opens it
-    function openControlCentre() {
-        const all = Plasmoid.containment ? Plasmoid.containment.applets : []
-        for (const a of all) if (a.pluginName === "org.frost.controlcentre") { a.activated(); return true }
-        return false
+    // right-click or scroll down on the pill opens the Control Centre
+    function openControlCentre() { Bus.openControlCentre(); return true }
+    Connections {
+        target: Bus
+        function onBanner(b) { root.banner(b) }
+        function onTimer(seconds, label) { root.startTimer(seconds, label) }
+        function onOpenIsland() { root.toggleOpen() }
     }
     onExpandedChanged: (on) => { if (on) { root.toggleOpen(); Qt.callLater(() => root.expanded = false) } }
 
@@ -100,57 +104,80 @@ PlasmoidItem {
         onRunningChanged: if (!running) root.bars = root.bars.map(() => 0)
     }
 
-    // ---- system status (battery, mic, bluetooth, focus timer) --------------
-    property var sys: ({ battery: null, mic: [], cam: [], rec: [], bt: [], dl: [], recent: [], focus: null, loc: null })
-    readonly property string statusCmd: "python3 '" + Qt.resolvedUrl("../code/status.py").toString().replace("file://", "") + "'"
+    // ---- the system: battery, privacy, downloads, screenshots, bluetooth ------------
+    readonly property var battery: Sys.battery
+    property var wasBattery: null
+    onBatteryChanged: {
+        const b = battery, o = wasBattery; wasBattery = b
+        if (!b || !o || !ready) return
+        if (b.ac && !o.ac) banner({ kind: "charge", pct: b.pct })
+        else if (!b.ac && o.ac) banner({ icon: "battery-full", title: "On battery", value: b.pct + "%" })
+        if (!b.ac) for (const at of [20, 10, 5]) if (b.pct <= at && o.pct > at) {
+            const p = Sys.power, can = p && p.profile !== "power-saver" && p.profiles.includes("power-saver")
+            banner({ icon: "battery-caution", title: at === 5 ? "Plug in now" : "Low battery", value: b.pct + "%", body: b.mins ? "About " + span(b.mins) + " left" : "", urgent: at < 20,
+                     acts: can ? [{ label: "Power saver", run: () => Sys.setProfile("power-saver") }] : [] })
+            break
+        }
+    }
+    // browser downloads: the speed from how they grow, a banner when one ends
+    property var going: []
+    property double goingAt: 0
+    readonly property var downloads: Sys.downloads
+    onDownloadsChanged: {
+        const prev = {}, dt = Math.max(0.5, (Date.now() - goingAt) / 1000); goingAt = Date.now()
+        for (const d of going) prev[d.path] = d
+        const now = downloads.going.map(d => Object.assign({ speed: prev[d.path] ? Math.max(0, (d.bytes - prev[d.path].bytes) / dt) : 0 }, d))
+        for (const d of going) if (!now.some(x => x.path === d.path)) {
+            const ok = downloads.recent.includes(d.name) || downloads.recent.length > 0 && d.name === "Download"
+            if (ready) banner({ icon: ok ? "folder-download" : "dialog-cancel", app: d.from, title: ok && d.name === "Download" ? downloads.recent[0] : d.name, value: ok ? "Downloaded" : "Stopped", tint: ok ? "" : muted,
+                                url: ok ? "file://" + d.path.replace(/[^\/]+$/, "") + encodeURIComponent(d.name === "Download" ? downloads.recent[0] : d.name) : "" })
+        }
+        going = now
+    }
+    Connections {
+        target: Sys
+        function onShotChanged() { if (Sys.shot && Date.now() / 1000 - Sys.shot.at < 20) root.showShot(Sys.shot.path) }
+    }
+    // Bluetooth: who came and who went
+    property var bt: []
+    function checkBt() {
+        const now = BluezQt.Manager.devices.filter(d => d.connected).map(d => ({ name: d.name, icon: d.icon, pct: d.battery ? d.battery.percentage : -1 }))
+        if (ready) {
+            for (const d of now) if (!bt.some(x => x.name === d.name)) banner({ icon: d.icon || "bluetooth", title: d.name, value: d.pct >= 0 ? d.pct + "%" : "Connected", body: "" })
+            for (const d of bt) if (!now.some(x => x.name === d.name)) banner({ icon: "bluetooth-disabled", title: d.name, value: "Disconnected" })
+        }
+        bt = now
+    }
+    Timer { id: btSettle; interval: 1200; running: true; onTriggered: root.checkBt() }        // the battery level comes a moment after the device
+    Connections { target: BluezQt.Manager; function onDeviceChanged() { btSettle.restart() } function onDeviceRemoved() { btSettle.restart() } function onBluetoothOperationalChanged() { btSettle.restart() } }
     P5Support.DataSource {
         id: exec; engine: "executable"
         onNewData: (src, data) => {
-            if (src === root.statusCmd) { try { root.applyStatus(JSON.parse(data["stdout"])) } catch (e) {} }
-            else if (src.startsWith(": frost-shot;")) { const f = (data["stdout"] || "").trim(); if (f) root.showShot(f) }
             disconnectSource(src)
+            if (src === root.clipShotCmd) { const f = (data["stdout"] || "").trim(); if (f) root.showShot(f) }
         }
     }
-    Timer { interval: 3000; running: true; repeat: true; triggeredOnStart: true; onTriggered: exec.connectSource(root.statusCmd) }
-
-    property bool firstStatus: true
-    function applyStatus(s) {
-        const old = sys
-        sys = s
-        if (firstStatus) { firstStatus = false; return }
-        const b = s.battery, ob = old.battery
-        if (b && ob) {
-            const plugged = (x) => x.ac !== undefined ? x.ac : x.status !== "Discharging"
-            if (plugged(b) && !plugged(ob)) banner({ kind: "charge", pct: b.pct })
-            else if (!plugged(b) && plugged(ob)) banner({ icon: "battery-full", title: "On battery", value: b.pct + "%", battery: b.pct })
-            if (!plugged(b) && b.pct <= 20 && ob.pct > 20) banner({ icon: "battery-caution", title: "Low battery", value: b.pct + "%", tint: accent, battery: b.pct })
-        }
-        // browser downloads: speed from the size change, a banner when one ends
-        const prev = {}
-        for (const d of (old.dl || [])) prev[d.path] = d
-        for (const d of (s.dl || [])) d.speed = prev[d.path] ? Math.max(0, (d.bytes - prev[d.path].bytes) / 3) : 0
-        for (const d of (old.dl || [])) if (!(s.dl || []).some(x => x.path === d.path)) {
-            const ok = (s.recent || []).includes(d.name)
-            banner({ icon: ok ? "folder-download" : "dialog-cancel", app: d.from, title: d.name,
-                     value: ok ? "Downloaded" : "Stopped", tint: ok ? "#4ade80" : muted,
-                     url: ok ? "file://" + d.path.replace(/\.(part|crdownload)$/, "") : "" })
-        }
-        if (s.shot && s.shot !== old.shot) showShot(s.shot)
-        for (const d of s.bt) if (!(old.bt || []).includes(d)) banner({ icon: "audio-headphones", title: d, value: "Connected" })
-        for (const d of (old.bt || [])) if (!s.bt.includes(d)) banner({ icon: "bluetooth-disabled", title: d, value: "Disconnected" })
-    }
-    readonly property bool charging: !!sys.battery && sys.battery.status === "Charging"
-    readonly property bool micInUse: (sys.mic || []).length > 0
-    readonly property bool camInUse: (sys.cam || []).length > 0
-    readonly property bool recording: (sys.rec || []).length > 0
+    readonly property bool charging: !!battery && battery.status === "Charging"
+    readonly property bool micInUse: Sys.privacy.mic.length > 0
+    readonly property bool camInUse: Sys.privacy.cam.length > 0
+    readonly property bool recording: Sys.privacy.rec.length > 0
     property double recSince: 0
     onRecordingChanged: recSince = recording ? Date.now() : 0
-    readonly property var dl: (sys.dl || []).length ? sys.dl[0] : null
+    readonly property var dl: going.length ? going[0] : null
     readonly property bool dlActive: !!dl
     function size(b) {
         const u = ["B", "KB", "MB", "GB"]; let i = 0; b = Number(b) || 0
         while (b >= 1024 && i < 3) { b /= 1024; i++ }
         return (i ? b.toFixed(b < 10 ? 1 : 0) : b.toFixed(0)) + " " + u[i]
+    }
+    function ago(d) {
+        const m = d ? Math.floor((now.getTime() - new Date(d).getTime()) / 60000) : -1
+        return m < 0 || isNaN(m) ? "" : m < 1 ? "now" : m < 60 ? m + "m" : m < 1440 ? Math.floor(m / 60) + "h" : Math.floor(m / 1440) + "d"
+    }
+    function span(m) { const h = Math.floor(m / 60); return h ? h + " h" + (m % 60 ? " " + m % 60 + " min" : "") : m + " min" }
+    function untilNext() {               // "Standup in 25 min", "Dentist  Tomorrow  9:00 AM"
+        const e = Bus.next, m = e.at ? Math.round((e.at - now.getTime()) / 60000) : -1
+        return e.title + (e.at && m <= 0 ? "  now" : e.at && m < 120 ? "  in " + span(m) : "  ·  " + e.when)
     }
     function hms(sec) {
         sec = Math.max(0, Math.floor(sec))
@@ -165,7 +192,8 @@ PlasmoidItem {
     readonly property bool timerActive: timerRunning || cfg.timerLeft > 0
     readonly property int timerLeftNow: timerRunning ? Math.max(0, Math.ceil((Number(cfg.timerEnd) - now.getTime()) / 1000)) : cfg.timerLeft
     readonly property real timerProgress: cfg.timerTotal > 0 ? 1 - timerLeftNow / cfg.timerTotal : 0
-    function startTimer(min) { cfg.timerTotal = min * 60; cfg.timerLeft = 0; cfg.timerEnd = String(Date.now() + min * 60000); isOpen = false }
+    readonly property string timerName: cfg.timerLabel || "Timer"
+    function startTimer(seconds, label) { cfg.timerTotal = seconds; cfg.timerLeft = 0; cfg.timerLabel = label ? label[0].toUpperCase() + label.slice(1) : ""; cfg.timerEnd = String(Date.now() + seconds * 1000); isOpen = false }
     function pauseTimer() { cfg.timerLeft = timerLeftNow; cfg.timerEnd = "0" }
     function resumeTimer() { cfg.timerEnd = String(Date.now() + cfg.timerLeft * 1000); cfg.timerLeft = 0 }
     function cancelTimer() { cfg.timerEnd = "0"; cfg.timerLeft = 0 }
@@ -175,9 +203,10 @@ PlasmoidItem {
     }
     function checkTimer() {
         if (timerRunning && Number(cfg.timerEnd) <= Date.now()) {
-            const total = cfg.timerTotal
+            const total = cfg.timerTotal, name = cfg.timerLabel, late = Date.now() - Number(cfg.timerEnd) > 60000
             cancelTimer()
-            banner({ icon: "chronometer", title: "Timer done", value: hms(total), tint: accent, urgent: true, alarm: true })
+            banner({ icon: "chronometer", title: name || "Timer done", value: hms(total), body: late ? "Finished while the laptop was asleep" : "", urgent: true, alarm: true,
+                     acts: [{ label: "Again", run: () => root.startTimer(total, name) }, { label: "+5 min", run: () => root.startTimer(300, name) }] })
         }
     }
     readonly property bool swActive: cfg.swRunning || Number(cfg.swAcc) > 0
@@ -186,38 +215,8 @@ PlasmoidItem {
     function pauseSw() { cfg.swAcc = String(swMs); cfg.swRunning = false }
     function resetSw() { cfg.swAcc = "0"; cfg.swRunning = false }
 
-    // ---- rain alert: precipitation in the next hour at the Weather widget's place
-    property double lastRainAlert: 0
-    function checkRain() {
-        if (Date.now() - lastRainAlert < 2 * 3600000) return
-        const l = sys.loc || { lat: 12.2958, lon: 76.6394, city: "Mysuru" }
-        const xhr = new XMLHttpRequest()
-        xhr.onreadystatechange = () => {
-            if (xhr.readyState !== XMLHttpRequest.DONE || xhr.status !== 200) return
-            try {
-                const m = JSON.parse(xhr.responseText).minutely_15, t = Date.now()
-                let i0 = 0
-                for (let i = 0; i < m.time.length; i++) if (new Date(m.time[i]).getTime() <= t) i0 = i
-                if ((m.precipitation[i0] || 0) >= 0.1) return                 // already raining
-                for (let k = i0 + 1; k < Math.min(m.time.length, i0 + 5); k++) {
-                    if ((m.precipitation[k] || 0) >= 0.2 || (m.precipitation_probability[k] || 0) >= 70) {
-                        const mins = Math.max(5, Math.round((new Date(m.time[k]).getTime() - t) / 60000))
-                        root.lastRainAlert = t
-                        root.banner({ icon: "weather-showers", title: "Rain in about " + mins + " min", value: l.city, tint: "#60a5fa" })
-                        return
-                    }
-                }
-            } catch (e) {}
-        }
-        xhr.open("GET", "https://api.open-meteo.com/v1/forecast?latitude=" + l.lat + "&longitude=" + l.lon
-                 + "&minutely_15=precipitation,precipitation_probability&past_minutely_15=1&forecast_minutely_15=6&timezone=auto")
-        xhr.send()
-    }
-    Timer { interval: 15 * 60000; running: true; repeat: true; onTriggered: root.checkRain() }
-    Timer { interval: 20000; running: true; onTriggered: root.checkRain() }     // once soon after start
-
-    // focus timer from the Frost Focus widget
-    readonly property var focusState: sys.focus
+    // the Focus card's timer
+    readonly property var focusState: Bus.focus
     readonly property bool focusActive: !!focusState && focusState.phase !== "idle"
     readonly property int focusLeft: !focusState ? 0 : (focusState.phase === "focus" || focusState.phase === "break")
                                      ? Math.max(0, Math.round((focusState.endsAt - now.getTime()) / 1000)) : focusState.pausedLeft
@@ -250,6 +249,7 @@ PlasmoidItem {
                 root.seenIds[id] = true
                 if (notes.data(ix, NotificationManager.Notifications.TypeRole) !== NotificationManager.Notifications.NotificationType) continue
                 const urgent = notes.data(ix, NotificationManager.Notifications.UrgencyRole) === NotificationManager.Notifications.CriticalUrgency
+                root.tidyHistory(ix, id)
                 if (root.dnd && !urgent) continue
                 if (!root.ready) continue
                 const app = notes.data(ix, NotificationManager.Notifications.ApplicationNameRole) || ""
@@ -268,11 +268,21 @@ PlasmoidItem {
                     app: notes.data(ix, NotificationManager.Notifications.ApplicationNameRole) || "",
                     title: notes.data(ix, NotificationManager.Notifications.SummaryRole) || "",
                     body: (notes.data(ix, NotificationManager.Notifications.BodyRole) || "").replace(/<[^>]+>/g, ""),
-                    notifId: id, tint: urgent ? root.accent : "", urgent: urgent
+                    notifId: id, tint: urgent ? root.accent : "", urgent: urgent, acts: root.actionsOf(ix, id),
+                    reply: notes.data(ix, NotificationManager.Notifications.HasReplyActionRole) ? (notes.data(ix, NotificationManager.Notifications.ReplyPlaceholderTextRole) || "Reply…") : ""
                 })
                 root.unseen++
             }
         }
+    }
+    function tidyHistory(ix, id) {
+        const N = NotificationManager.Notifications, get = (i, r) => notes.data(i, r) || "", app = get(ix, N.ApplicationNameRole), sum = get(ix, N.SummaryRole), body = get(ix, N.BodyRole)
+        const net = /networkmanagement/i.test(get(ix, N.NotifyRcNameRole)) || app === "Network Management", old = []
+        for (let i = 0; i < notes.count; i++) {
+            const o = notes.index(i, 0), oid = notes.data(o, N.IdRole)
+            if (oid !== id && get(o, N.ApplicationNameRole) === app && get(o, N.SummaryRole) === sum && (net || get(o, N.BodyRole) === body)) old.push(oid)
+        }
+        if (old.length) Qt.callLater(() => { for (const x of old) { const r = rowOf(notes, x); if (r) notes.close(r) } })
     }
     function rowOf(model, id) {
         for (let i = 0; i < model.count; i++) {
@@ -280,6 +290,21 @@ PlasmoidItem {
             if (model.data(ix, NotificationManager.Notifications.IdRole) === id) return ix
         }
         return null
+    }
+    // up to three of the buttons the app gave its notification
+    function actionsOf(ix, id) {
+        const names = notes.data(ix, NotificationManager.Notifications.ActionNamesRole) || [], labels = notes.data(ix, NotificationManager.Notifications.ActionLabelsRole) || [], out = []
+        for (let i = 0; i < names.length && out.length < 3; i++) {
+            const n = String(names[i]); if (n === "inline-reply" || !labels[i]) continue
+            out.push({ label: String(labels[i]), run: () => { const r = root.rowOf(notes, id); if (r) notes.invokeAction(r, n, NotificationManager.Notifications.Close) } })
+        }
+        return out
+    }
+    property bool replying: false
+    function sendReply(text) {
+        const r = current ? rowOf(notes, current.notifId) : null
+        if (r && text.trim()) notes.reply(r, text.trim(), NotificationManager.Notifications.Close)
+        replying = false; bannerTimer.stop(); nextBanner()
     }
     function openNotification(id) { const ix = rowOf(notes, id); if (ix) notes.invokeDefaultAction(ix, NotificationManager.Notifications.Close) }
     // a banner that has been shown moves to the history, like a popup timing out
@@ -342,10 +367,11 @@ PlasmoidItem {
     function banner(b) { queue = queue.concat([b]); if (!current) nextBanner() }
     function nextBanner() {
         if (current && current.notifId) expireNotification(current.notifId)
+        replying = false
         if (!queue.length) { current = null; return }
         current = queue[0]; queue = queue.slice(1)
-        isOpen = false
-        bannerTimer.interval = current.urgent ? 10000 : current.kind === "shot" ? 7000 : current.kind === "charge" ? 3200 : 4500
+        isOpen = false; replying = false
+        bannerTimer.interval = current.urgent ? 10000 : (current.acts || []).length || current.reply ? 7500 : current.kind === "shot" ? 7000 : current.kind === "charge" ? 3200 : 4500
         bannerTimer.restart()
         if (!dnd || current.alarm) exec.connectSource(soundCmd)
     }
@@ -372,9 +398,10 @@ PlasmoidItem {
     // a soft pop for each banner (none during Do Not Disturb)
     readonly property string soundFile: Qt.resolvedUrl("../sounds/pop.wav").toString().replace("file://", "")
     readonly property string soundCmd: "(pw-play --volume=0.6 '" + soundFile + "' || paplay '" + soundFile + "') >/dev/null 2>&1 &"
-    Timer { id: bannerTimer; interval: 4500; onTriggered: if (!popArea.hovered) root.nextBanner(); else restart() }
+    Timer { id: bannerTimer; interval: 4500; onTriggered: if (!popArea.hovered && !root.replying) root.nextBanner(); else restart() }
 
     property bool isOpen: false
+    property bool visited: true          // opened with the keyboard: stays until the pointer has been on it, or a while has passed
     onIsOpenChanged: if (isOpen && primary === "idle") unseen = 0
     // most important first: the first goes in the pill, the second in a bubble
     readonly property var activities: [recording ? "rec" : "", musicActive ? "music" : "", timerActive ? "timer" : "",
@@ -410,14 +437,15 @@ PlasmoidItem {
     readonly property size targetSize: mode === "hud" ? Qt.size(300, 40)
                                      : mode === "banner" ? (current.kind === "charge" ? Qt.size(300, 44)
                                                           : current.kind === "shot" ? Qt.size(400, 108)
-                                                          : Qt.size(current.body ? 420 : 340, current.body ? 84 : 64))
+                                                          : Qt.size(current.body || hasActs ? 420 : 340, (current.body ? 84 : 64) + (hasActs ? (current.body ? 50 : 38) : 0)))
                                      : mode === "expanded" ? (primary === "music" ? Qt.size(440, 176) : primary === "focus" ? Qt.size(360, 150)
                                                             : primary === "job" || primary === "dl" ? Qt.size(400, 150)
                                                             : primary === "rec" ? Qt.size(340, 110)
                                                             : primary === "timer" || primary === "stopwatch" ? Qt.size(380, 150)
-                                                            : Qt.size(420, 168 + histH))
+                                                            : Qt.size(420, 184 + histH))
                                      : compactSize
 
+    readonly property bool hasActs: !!current && !current.kind && ((current.acts || []).length > 0 || !!current.reply)
     readonly property int histRow: 40
     readonly property int histH: notes.count === 0 ? 18 : Math.min(5, notes.count) * histRow
 
@@ -536,7 +564,7 @@ PlasmoidItem {
             spacing: 8
             visible: root.primary === "timer"
             Ring { progress: root.timerProgress; tint: "#fbbf24" }
-            Text { text: root.timerRunning ? "Timer" : "Paused"; color: root.muted; font.pixelSize: 12; Layout.fillWidth: true }
+            Text { text: root.timerRunning ? root.timerName : "Paused"; color: root.muted; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
             Text { text: root.hms(root.timerLeftNow); color: "#fbbf24"; font.family: root.mono; font.pixelSize: 13 }
         }
         RowLayout {
@@ -567,7 +595,7 @@ PlasmoidItem {
             spacing: 8
             visible: root.primary === "idle"
             Kirigami.Icon { visible: root.charging; source: "battery-charging"; Layout.preferredWidth: 14; Layout.preferredHeight: 14; isMask: true; color: "#4ade80" }
-            Text { text: Qt.formatTime(root.now, "h:mm"); color: root.text; font.family: root.mono; font.pixelSize: 13 }
+            Text { text: Qt.formatTime(root.now, Bus.h24 ? "HH:mm" : "h:mm AP").split(" ")[0]; color: root.text; font.family: root.mono; font.pixelSize: 13 }
             Rectangle { visible: root.camInUse; width: 7; height: 7; radius: 3.5; color: "#4ade80" }
             Rectangle { visible: root.micInUse; width: 7; height: 7; radius: 3.5; color: "#fb923c" }
             Rectangle { visible: root.unseen > 0; width: 7; height: 7; radius: 3.5; color: root.accent }
@@ -611,7 +639,7 @@ PlasmoidItem {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                onClicked: (m) => { if (m.button === Qt.RightButton && root.openControlCentre()) return; root.isOpen = true }
+                onClicked: (m) => { if (m.button === Qt.RightButton && root.openControlCentre()) return; root.visited = true; root.isOpen = true }
                 // a touchpad sends a stream of wheel events: open once, don't toggle on every one
                 property double lastWheel: 0
                 onWheel: (w) => {
@@ -639,7 +667,7 @@ PlasmoidItem {
             Kirigami.Icon { anchors.centerIn: parent; width: 16; height: 16; visible: ["stopwatch", "dl"].includes(root.secondary)
                             source: root.secondary === "dl" ? "folder-download" : "chronometer"
                             isMask: root.secondary === "stopwatch"; color: "#fbbf24" }
-            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.isOpen = true }
+            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { root.visited = true; root.isOpen = true } }
         }
     }
 
@@ -666,7 +694,7 @@ PlasmoidItem {
         visible: false
         type: PlasmaCore.Dialog.Notification
         backgroundHints: PlasmaCore.Dialog.NoBackground
-        flags: Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
+        flags: Qt.WindowStaysOnTopHint | (root.replying ? 0 : Qt.WindowDoesNotAcceptFocus)
         location: PlasmaCore.Types.Floating
         x: root.scr.x + root.scr.width / 2 - root.popW / 2
         y: root.scr.y + root.pillTop
@@ -697,6 +725,7 @@ PlasmoidItem {
                 HoverHandler { id: popArea }
                 TapHandler {
                     onTapped: {
+                        if (root.replying) return
                         if (root.current && root.current.kind === "shot") return   // its thumbnail and buttons do the work
                         if (root.current && root.current.notifId) root.openNotification(root.current.notifId)
                         if (root.current && root.current.url) Qt.openUrlExternally(root.current.url)
@@ -744,12 +773,13 @@ PlasmoidItem {
                     // banner
                     RowLayout {
                         visible: root.mode === "banner" && !root.current.kind
-                        anchors { fill: parent; margins: 14; leftMargin: 16; rightMargin: 20 }
+                        anchors { fill: parent; margins: 14; leftMargin: 16; rightMargin: 20; bottomMargin: root.hasActs ? 50 : 14 }
                         spacing: 12
                         Rectangle {
                             Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: 12
                             color: Qt.rgba(1, 1, 1, 0.08)
-                            Kirigami.Icon { anchors.centerIn: parent; width: 26; height: 26; source: root.current ? (root.current.image || root.current.icon) : "" }
+                            Kirigami.Icon { anchors.centerIn: parent; width: 26; height: 26; source: root.current ? (root.current.image || root.current.icon) : ""
+                                            isMask: /^battery/.test(String(source)); color: root.current && root.current.urgent ? root.accent : root.text }      // (the theme's own battery is too dark on black)
                         }
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 1
@@ -763,6 +793,42 @@ PlasmoidItem {
                             color: root.current && root.current.tint ? root.current.tint : root.text
                             font.family: root.mono; font.pixelSize: 15
                         }
+                    }
+
+                    // the buttons: the app's own, or a line to reply in
+                    RowLayout {
+                        visible: root.mode === "banner" && root.hasActs
+                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 12; leftMargin: 68; rightMargin: 16 }
+                        height: 28; spacing: 8
+                        component Pill_: Rectangle {
+                            id: pl
+                            property string label
+                            property bool strong: false
+                            signal hit()
+                            implicitWidth: Math.min(150, plT.implicitWidth + 26); implicitHeight: 28; radius: 14; scale: plM.pressed ? 0.95 : 1
+                            color: strong ? (plM.containsMouse ? "#F2F2F5" : root.accent) : plM.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.12)
+                            Text { id: plT; anchors { fill: parent; leftMargin: 12; rightMargin: 12 } horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: pl.label; elide: Text.ElideRight
+                                   color: pl.strong && !plM.containsMouse ? "white" : pl.strong ? "#141414" : root.text; font.pixelSize: 12; font.weight: Font.Medium; textFormat: Text.PlainText }
+                            MouseArea { id: plM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pl.hit() }
+                        }
+                        Pill_ { visible: !!root.current && !!root.current.reply && !root.replying; label: "Reply"; strong: true; onHit: { root.replying = true; bannerTimer.stop(); pop.requestActivate(); replyField.forceActiveFocus() } }
+                        Repeater {
+                            model: root.current && !root.replying ? root.current.acts || [] : []
+                            Pill_ { label: modelData.label; onHit: { const run = modelData.run; if (root.current) root.current.notifId = 0; bannerTimer.stop(); run(); root.nextBanner() } }
+                        }
+                        Rectangle {
+                            visible: root.replying; Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 14; color: Qt.rgba(1, 1, 1, 0.06); border.color: Qt.rgba(1, 1, 1, 0.25)
+                            TextInput {
+                                id: replyField
+                                anchors { fill: parent; leftMargin: 12; rightMargin: 12 } verticalAlignment: TextInput.AlignVCenter; clip: true; color: root.text; font.pixelSize: 12; selectionColor: root.accent; selectedTextColor: "white"
+                                onVisibleChanged: if (visible) text = ""
+                                onAccepted: root.sendReply(text)
+                                Keys.onEscapePressed: { root.replying = false; bannerTimer.restart() }
+                                Text { visible: !parent.text; anchors { fill: parent } verticalAlignment: Text.AlignVCenter; text: root.current ? root.current.reply || "" : ""; color: root.muted; font.pixelSize: 12 }
+                            }
+                        }
+                        Pill_ { visible: root.replying; label: "Send"; strong: true; onHit: root.sendReply(replyField.text) }
+                        Item { Layout.fillWidth: true; visible: !root.replying }
                     }
 
                     // charger plugged in: a wide, short pill with a battery that fills up
@@ -921,7 +987,12 @@ PlasmoidItem {
                             spacing: 2
                             Text { text: root.focusBreak ? "BREAK" : root.focusState && root.focusState.phase.startsWith("paused") ? "PAUSED" : "FOCUS"; color: root.muted; font.pixelSize: 11; font.letterSpacing: 2 }
                             Text { text: root.focusText; color: root.text; font.family: root.mono; font.pixelSize: 36 }
-                            Text { text: root.focusState && root.focusState.project ? root.focusState.project : "No project"; color: root.accent; font.pixelSize: 13 }
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 16
+                                Text { text: root.focusState && root.focusState.project ? root.focusState.project : "No project"; color: root.muted; font.pixelSize: 13; elide: Text.ElideRight; Layout.fillWidth: true }
+                                Act { text: root.focusState && root.focusState.phase.startsWith("paused") ? "Resume" : "Pause"; onHit: Bus.focusDo("toggle") }
+                                Act { text: root.focusBreak ? "Skip" : "Stop"; color: root.muted; onHit: Bus.focusDo("reset") }
+                            }
                         }
                     }
 
@@ -979,7 +1050,7 @@ PlasmoidItem {
                             Layout.fillWidth: true; spacing: 2
                             Text { text: "SCREEN RECORDING"; color: root.muted; font.pixelSize: 11; font.letterSpacing: 2 }
                             Text { text: root.recText; color: root.text; font.family: root.mono; font.pixelSize: 30 }
-                            Text { text: (root.sys.rec || []).join(", "); color: root.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Text { text: Sys.privacy.rec.join(", "); color: root.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                         }
                     }
 
@@ -996,7 +1067,7 @@ PlasmoidItem {
                         }
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 4
-                            Text { text: parent.parent.isTimer ? (root.timerRunning ? "TIMER" : "TIMER · PAUSED") : (root.cfg.swRunning ? "STOPWATCH" : "STOPWATCH · PAUSED")
+                            Text { text: parent.parent.isTimer ? root.timerName.toUpperCase() + (root.timerRunning ? "" : " · PAUSED") : (root.cfg.swRunning ? "STOPWATCH" : "STOPWATCH · PAUSED")
                                    color: root.muted; font.pixelSize: 11; font.letterSpacing: 2 }
                             Text { text: parent.parent.isTimer ? root.hms(root.timerLeftNow) : root.hms(root.swMs / 1000)
                                    color: root.text; font.family: root.mono; font.pixelSize: 34 }
@@ -1009,6 +1080,7 @@ PlasmoidItem {
                                 Act { visible: !parent.parent.parent.isTimer; text: root.cfg.swRunning ? "Pause" : "Resume"
                                       onHit: root.cfg.swRunning ? root.pauseSw() : root.startSw() }
                                 Act { visible: !parent.parent.parent.isTimer; text: "Reset"; color: root.muted; onHit: root.resetSw() }
+                                Item { Layout.fillWidth: true }      // lets the column take the room, so timer and stopwatch line up
                             }
                         }
                     }
@@ -1047,19 +1119,22 @@ PlasmoidItem {
                             ColumnLayout {
                                 spacing: 0
                                 Text { text: Qt.formatDate(root.now, "dddd"); color: root.text; font.pixelSize: 18 }
-                                Text { text: Qt.formatDate(root.now, "d MMMM"); color: root.accent; font.pixelSize: 12 }
+                                Text { text: Qt.formatDate(root.now, "d MMMM"); color: root.muted; font.pixelSize: 12 }
+                                Text { visible: !!Bus.next; text: Bus.next ? root.untilNext() : ""; color: root.text; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 190; Layout.topMargin: 2; textFormat: Text.PlainText }
                             }
                             Item { Layout.fillWidth: true }
                             ColumnLayout {
                                 spacing: 1
-                                Text { Layout.alignment: Qt.AlignRight; color: root.muted; font.family: root.mono; font.pixelSize: 11
-                                       text: root.sys.battery ? (root.charging ? "⚡ " : "") + root.sys.battery.pct + "% " + root.sys.battery.status.toLowerCase() : "" }
-                                Text { Layout.alignment: Qt.AlignRight; color: root.muted; font.pixelSize: 11; visible: text.length > 0
-                                       text: (root.sys.bt || []).join(", ") }
+                                Text { Layout.alignment: Qt.AlignRight; color: root.text; font.pixelSize: 12; visible: !!Bus.weather
+                                       text: Bus.weather ? Bus.weather.temp + "°  " + Bus.weather.words[0] + Bus.weather.words.slice(1).toLowerCase() : "" }
+                                Text { Layout.alignment: Qt.AlignRight; color: root.muted; font.pixelSize: 11; visible: !!root.battery
+                                       text: root.battery ? (root.charging ? "⚡ " : "") + root.battery.pct + "%" + (root.battery.mins ? "  ·  " + root.span(root.battery.mins) + (root.charging ? " to full" : " left") : "") : "" }
+                                Text { Layout.alignment: Qt.AlignRight; color: root.muted; font.pixelSize: 11; visible: text.length > 0; elide: Text.ElideRight; Layout.maximumWidth: 230
+                                       text: root.bt.map(d => d.name + (d.pct >= 0 ? " " + d.pct + "%" : "")).join(", ") }
                                 Text { Layout.alignment: Qt.AlignRight; color: "#fb923c"; font.pixelSize: 11; visible: root.micInUse
-                                       text: "Mic in use: " + (root.sys.mic || []).join(", ") }
+                                       text: "Mic in use: " + Sys.privacy.mic.join(", ") }
                                 Text { Layout.alignment: Qt.AlignRight; color: "#4ade80"; font.pixelSize: 11; visible: root.camInUse
-                                       text: "Camera in use: " + (root.sys.cam || []).join(", ") }
+                                       text: "Camera in use: " + Sys.privacy.cam.join(", ") }
                             }
                         }
                         Rectangle { Layout.fillWidth: true; height: 1; color: Qt.rgba(1, 1, 1, 0.08) }
@@ -1078,13 +1153,13 @@ PlasmoidItem {
                                             onClicked: chip.hit(); onWheel: (w) => chip.wheel(w.angleDelta.y) }
                             }
                             Kirigami.Icon { source: "chronometer"; isMask: true; color: "#fbbf24"; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
-                            Chip { label: "1m"; onHit: root.startTimer(1) }
-                            Chip { label: "5m"; onHit: root.startTimer(5) }
-                            Chip { label: "10m"; onHit: root.startTimer(10) }
-                            Chip { label: "25m"; onHit: root.startTimer(25) }
+                            Chip { label: "1m"; onHit: root.startTimer(60) }
+                            Chip { label: "5m"; onHit: root.startTimer(300) }
+                            Chip { label: "10m"; onHit: root.startTimer(600) }
+                            Chip { label: "25m"; onHit: root.startTimer(1500) }
                             Chip {   // scroll to change, click to start
                                 label: root.cfg.customMinutes + "m ↕"
-                                onHit: root.startTimer(root.cfg.customMinutes)
+                                onHit: root.startTimer(root.cfg.customMinutes * 60)
                                 onWheel: (d) => root.cfg.customMinutes = Math.max(1, Math.min(180, root.cfg.customMinutes + (d > 0 ? 1 : -1)))
                             }
                             Item { Layout.fillWidth: true }
@@ -1124,11 +1199,12 @@ PlasmoidItem {
                                         Text { Layout.fillWidth: true; elide: Text.ElideRight; color: root.muted; font.pixelSize: 11; visible: text.length > 0
                                                text: (row.model.body || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ") }
                                     }
+                                    Text { visible: !rm.containsMouse && !xm.containsMouse; text: root.ago(row.model.updated || row.model.created); color: root.muted; font.pixelSize: 10 }
                                     Kirigami.Icon {   // dismiss
+                                        visible: rm.containsMouse || xm.containsMouse
                                         Layout.preferredWidth: 14; Layout.preferredHeight: 14
                                         source: "window-close-symbolic"; isMask: true
                                         color: xm.containsMouse ? root.accent : root.muted
-                                        opacity: rm.containsMouse || xm.containsMouse ? 1 : 0
                                         MouseArea { id: xm; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                                     onClicked: notes.close(notes.index(row.index, 0)) }
                                     }
@@ -1191,44 +1267,12 @@ PlasmoidItem {
         }
     }
 
-    // for testing on its own: `plasmawindowed org.frost.island frost-test:open` logs the sizes;
-    // frost-test:charge or frost-test:shot:/path.png [frost-shot:/out.png] show (and picture) a banner
-    Timer {
-        interval: 1500; running: Qt.application.name === "plasmawindowed"
-        onTriggered: {
-            const args = Qt.application.arguments
-            root.ready = true
-            const shot = args.find(x => x.startsWith("frost-test:shot:"))
-            const snap = args.find(x => x.startsWith("frost-shot:"))
-            if (args.includes("frost-test:charge")) root.banner({ kind: "charge", pct: 76 })
-            else if (shot) root.showShot(shot.slice(16))
-            else if (args.includes("frost-test:open")) { root.isOpen = true; testLog.start() }
-            if (snap) bannerShot.start()
-        }
-    }
-    Timer {   // a picture of the floating island, for checking banners
-        id: bannerShot; interval: 1800
-        onTriggered: stage.grabToImage(r => { r.saveToFile(Qt.application.arguments.find(x => x.startsWith("frost-shot:")).slice(11)); Qt.quit() })
-    }
-    Timer {   // logs the biggest the shape got while open, then quits
-        id: testLog; interval: 3500
-        property real maxW: 0
-        property real maxH: 0
-        onTriggered: {
-            console.log("frost-test: shape reached", Math.round(maxW) + "x" + Math.round(maxH),
-                        "expanded target", root.popW - 2 * root.padX + "x" + (root.popH - root.padY))
-            Qt.quit()
-        }
-    }
-    Connections {
-        target: testLog.running ? blob : null
-        function onWidthChanged() { testLog.maxW = Math.max(testLog.maxW, blob.width) }
-        function onHeightChanged() { testLog.maxH = Math.max(testLog.maxH, blob.height) }
-    }
     // the expanded island closes when the pointer is no longer over it
     Timer {
         id: collapseCheck; interval: 1500; repeat: true
         running: root.isOpen
-        onTriggered: if (!popArea.hovered) root.isOpen = false
+        property int waited: 0
+        onRunningChanged: waited = 0
+        onTriggered: { if (popArea.hovered) root.visited = true; else if (root.visited || ++waited >= 6) root.isOpen = false }
     }
 }

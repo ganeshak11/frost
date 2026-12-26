@@ -7,9 +7,10 @@
 //    from the icons' resting positions, so nothing shifts under the pointer
 //  - a dot under running apps (red for the active one), a pulsing ring when
 //    an app wants attention, a small bounce while an app is starting
-//  - click: open / focus; click the active app again: minimise
-//  - middle-click: new window; scroll on an app: focus it
-//  - right-click: New window, Keep in Dock / Remove, Minimise, Maximise, Close
+//  - click: open / focus; click the active app again: its next window, or minimise
+//    when there is only one
+//  - middle-click: new window; scroll on an app: through its windows
+//  - right-click: its windows by name, New window, Keep in Dock / Remove, Minimise, Maximise, Close
 //  - press and hold, then drag sideways to reorder
 import QtQuick
 import QtQuick.Layouts
@@ -67,7 +68,7 @@ PlasmoidItem {
         id: menu
         placement: PlasmaExtras.Menu.TopPosedLeftAlignedPopup
         PlasmaExtras.MenuItem { text: root.menuModel.AppName || root.menuModel.display || ""; enabled: false }
-        PlasmaExtras.MenuItem { separator: true }
+        PlasmaExtras.MenuItem { id: afterWindows; separator: true }
         PlasmaExtras.MenuItem {
             text: "New Window"; icon: "window-new"
             onClicked: tasks.requestNewInstance(root.menuTask)
@@ -95,6 +96,29 @@ PlasmoidItem {
             text: (root.menuModel.ChildCount || 0) > 1 ? "Close All Windows" : "Close"; icon: "window-close"
             onClicked: tasks.requestClose(root.menuTask)
         }
+    }
+
+    // the app's windows, by name, at the top of its menu
+    property var windowItems: []
+    Component { id: windowItem; PlasmaExtras.MenuItem { property var task; onClicked: tasks.requestActivate(task) } }
+    function openMenu(row, model, by) {
+        for (const w of windowItems) { menu.removeMenuItem(w); w.destroy() }
+        menuTask = tasks.makePersistentModelIndex(row); menuModel = model
+        const made = []
+        for (let c = 0; c < (model.ChildCount || 0); c++) {
+            const ix = tasks.makeModelIndex(row, c)
+            const w = windowItem.createObject(menu, { task: tasks.makePersistentModelIndex(row, c), text: String(tasks.data(ix, Qt.DisplayRole) || "Window").replace(/&/g, "&&").slice(0, 60),
+                                                      checkable: true, checked: tasks.data(ix, TaskManager.AbstractTasksModel.IsActive) === true })
+            menu.addMenuItem(w, afterWindows); made.push(w)
+        }
+        windowItems = made
+        menu.visualParent = by; menu.openRelative()
+    }
+    // the next (or the one before) of an app's windows
+    function cycle(row, count, by) {
+        let at = -1
+        for (let c = 0; c < count; c++) if (tasks.data(tasks.makeModelIndex(row, c), TaskManager.AbstractTasksModel.IsActive) === true) at = c
+        tasks.requestActivate(tasks.makeModelIndex(row, at < 0 ? 0 : (at + by + count) % count))
     }
 
     fullRepresentation: Item {
@@ -236,12 +260,17 @@ PlasmoidItem {
 
                     onLeftClick: {
                         if (model.IsLauncher || model.IsStartup) tasks.requestActivate(root.idx(index))
-                        else if (model.IsActive && (model.ChildCount || 0) <= 1) tasks.requestToggleMinimized(root.idx(index))
+                        else if ((model.ChildCount || 0) > 1) root.cycle(index, model.ChildCount, 1)
+                        else if (model.IsActive) tasks.requestToggleMinimized(root.idx(index))
                         else tasks.requestActivate(root.idx(index))
                     }
                     onMiddleClick: tasks.requestNewInstance(root.idx(index))
-                    onRightClick: { root.menuTask = tasks.makePersistentModelIndex(index); root.menuModel = model; menu.visualParent = task; menu.openRelative() }
-                    onWheel: (d) => tasks.requestActivate(root.idx(index))
+                    onRightClick: root.openMenu(index, model, task)
+                    property double wheeled: 0
+                    onWheel: (d) => {          // one window per notch, not one per touchpad event
+                        if (model.IsLauncher || Date.now() - wheeled < 180) return
+                        wheeled = Date.now(); (model.ChildCount || 0) > 1 ? root.cycle(index, model.ChildCount, d < 0 ? 1 : -1) : tasks.requestActivate(root.idx(index))
+                    }
 
                     // press and hold, then drag sideways to reorder
                     onHoldStart: dock.dragging = task

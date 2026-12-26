@@ -23,8 +23,9 @@ import QtQuick.Window
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.kirigami as Kirigami
-import org.kde.milou as Milou
 import org.kde.plasma.plasma5support as P5Support
+import "../../../../../frost/bus"
+import "../../../../../frost/bus/events.js" as Events
 
 PlasmoidItem {
     id: root
@@ -57,6 +58,7 @@ PlasmoidItem {
     readonly property string devPy: "python3 '" + Qt.resolvedUrl("../code/dev.py").toString().replace("file://", "") + "'"
     function q(x) { return "'" + String(x).replace(/'/g, "'\\''") + "'" }
     function run(cmd) { exec.connectSource("setsid " + cmd + " >/dev/null 2>&1 &") }
+    readonly property string moodCmd: "\"$HOME/.local/bin/mood\" status"
     property var projects: []
     property var repos: []
     property var files: []
@@ -65,7 +67,8 @@ PlasmoidItem {
         id: exec; engine: "executable"
         onNewData: (src, data) => {
             try {
-                if (src === root.devPy + " projects") root.projects = JSON.parse(data["stdout"])
+                if (src === root.moodCmd) root.moods = ((data["stdout"] || "").split("go to:")[1] || "").trim().split(/,\s*/).filter(x => /^\w+$/.test(x))
+                else if (src === root.devPy + " projects") root.projects = JSON.parse(data["stdout"])
                 else if (src === root.devPy + " repos") root.repos = JSON.parse(data["stdout"])
                 else if (src.startsWith(root.devPy + " files ") && src === root.devPy + " files " + root.q(root.filesFor)) root.files = JSON.parse(data["stdout"])
                 else if (src === root.devPy + " info " + root.q(root.infoFor)) root.info = JSON.parse(data["stdout"])
@@ -76,7 +79,27 @@ PlasmoidItem {
     readonly property string query: field.text
     readonly property bool isCmd: query.startsWith(">")
     readonly property bool isGh: query.toLowerCase().startsWith("gh:")
-    readonly property bool special: isCmd || isGh
+    readonly property bool special: isCmd || isGh || own.length > 0
+    // ---- Frost's own words: what the typed line would do, as results at the top
+    property var moods: []
+    readonly property var own: {
+        const t = query.trim(), out = []
+        let m
+        if ((m = t.match(/^(?:timer|remind me in)\b\s*(.*)$/i))) {
+            const r = Events.readTimer(m[1])
+            if (r) { const h = Math.floor(r.seconds / 3600), mi = Math.floor(r.seconds % 3600 / 60), s = r.seconds % 60
+                     out.push({ group: "Timer", title: [h ? h + " h" : "", mi ? mi + " min" : "", s ? s + " s" : ""].filter(x => x).join(" ") + (r.label ? "  ·  " + r.label : ""), sub: "Start it in the island", icon: "chronometer", kind: "timer", arg: r }) }
+        } else if ((m = t.match(/^add\b\s*(.*)$/i))) {
+            const r = Events.read(m[1], new Date(), null)
+            if (r) out.push({ group: "Calendar", title: r.title, sub: Qt.formatDate(new Date(r.date + "T12:00"), "dddd d MMMM") + (r.time ? ", " + Bus.hhmm(r.time) : ", all day") + (r.repeat ? ", " + r.repeat : ""), icon: "view-calendar-upcoming-events", kind: "event", arg: m[1] })
+        } else if ((m = t.match(/^mood\b\s*(\w*)$/i))) {
+            for (const x of moods) if (x.startsWith(m[1].toLowerCase())) out.push({ group: "Mood", title: x === "before" ? "Plasma, as it was before" : x[0].toUpperCase() + x.slice(1), sub: "Change the desktop's mood; windows stay open", icon: "preferences-desktop-theme-global", kind: "mood", arg: x })
+        } else if (/^focus$/i.test(t) && Bus.focus) {
+            const on = Bus.focus.phase === "focus" || Bus.focus.phase === "break"
+            out.push({ group: "Focus", title: on ? "Pause the focus timer" : Bus.focus.phase === "idle" ? "Start a focus session" : "Carry on with the focus timer", sub: Bus.focus.project || "", icon: "chronometer", kind: "focus", arg: "" })
+        }
+        return out
+    }
     Timer {   // file names: a short pause after typing, then one plocate call
         id: fileTimer; interval: 160
         onTriggered: {
@@ -93,9 +116,7 @@ PlasmoidItem {
     }
     // "?" on its own opens the Shortcut Sheet (org.frost.shortcuts, beside the island)
     function openSheet() {
-        const all = Plasmoid.containment ? Plasmoid.containment.applets : []
-        for (const a of all) if (a.pluginName === "org.frost.shortcuts") { close(); Qt.callLater(() => a.activated()); return true }
-        return false
+        close(); Qt.callLater(Bus.openSheet); return true
     }
 
     // fuzzy: whole-word prefix > substring > letters in order (fr -> frost, fortis)
@@ -109,7 +130,8 @@ PlasmoidItem {
         return i === t.length ? 1 : 0
     }
     readonly property var devItems: {
-        const t = query.trim(), out = []
+        const t = query.trim(), out = own.slice()
+        if (out.length && out[0].kind !== "focus") return out
         if (isCmd) {
             const c = query.slice(1).trim()
             if (c) out.push({ group: "Terminal", title: c, sub: "Run in a new kitty window", icon: "utilities-terminal", kind: "cmd", arg: c })
@@ -129,7 +151,7 @@ PlasmoidItem {
                            .filter(x => x.s > 0).sort((a, b) => b.s - a.s || b.pr.t - a.pr.t).slice(0, 5)
         for (const x of ps) out.push({ group: "Projects", title: x.pr.name, sub: "~/dev/" + x.pr.rel + (x.pr.git ? "  ·  git" : ""), icon: "folder-development", kind: "project", arg: x.pr.path })
         if (files.length && filesFor === t)
-            for (const f of files) out.push({ group: "Files", title: f.name, sub: f.path.replace(/^\/home\/[^/]+/, "~"), icon: f.dir ? "folder" : "text-x-generic", kind: "file", arg: f.path })
+            for (const f of files) out.push({ group: "Files", title: f.name, sub: f.path.replace(/^\/home\/[^\/]+/, "~"), icon: f.dir ? "folder" : "text-x-generic", kind: "file", arg: f.path })
         return out
     }
     function runDev(it, mods) {
@@ -139,7 +161,26 @@ PlasmoidItem {
         else if (it.kind === "file") run(shift ? "dolphin --select " + q(it.arg) : "xdg-open " + q(it.arg))
         else if (it.kind === "cmd") run("kitty --hold --directory \"$HOME\" bash -lc " + q(it.arg))
         else if (it.kind === "url") Qt.openUrlExternally(it.arg)
+        else if (it.kind === "timer") Bus.timer(it.arg.seconds, it.arg.label)
+        else if (it.kind === "event") Bus.addEvent(it.arg)
+        else if (it.kind === "focus") Bus.focusDo("toggle")
+        else if (it.kind === "mood") exec.connectSource("systemd-run --user --quiet --collect --unit=mood-switch-$(date +%s) \"$HOME/.local/bin/mood\" " + it.arg)
         close()
+    }
+
+    // Plasma's results: the same row stays chosen when more come in; a new search starts at the top
+    Search {
+        id: search
+        property bool fresh: false
+        query: root.isCmd || root.isGh || (root.own.length && root.own[0].kind !== "focus") ? "" : root.query
+        onQueryChanged: { fresh = true; list.currentIndex = 0; list.contentY = 0 }
+        onAsked: (q, pos) => { field.text = q; field.cursorPosition = pos }
+        onRowsChanged: {
+            const was = fresh ? null : list.current; fresh = false
+            list.items = rows
+            const at = was ? rows.findIndex(r => r.title === was.title && r.group === was.group) : 0
+            list.currentIndex = Math.max(0, at)
+        }
     }
 
     // two lists, one selection: developer results on top, Plasma's below
@@ -169,8 +210,15 @@ PlasmoidItem {
     }
     // ---- preview pane: details of the selected result -------------------------
     // {icon, title, sub, group, target}: target is a path / URL dev.py can describe
-    readonly property var selected: devActive && devList.count ? devList.currentItem && devList.currentItem.info
-                                   : list.currentItem ? list.currentItem.info : null
+    // (worked out after the lists have settled: they change together)
+    property var selected: null
+    function choose() {
+        const d = devActive ? devList.current : null, x = d ? null : list.current
+        selected = d ? { icon: d.icon, title: d.title, sub: d.sub, group: d.group, target: d.kind === "project" || d.kind === "file" ? d.arg : "", hint: devHint(d) }
+                 : x ? { icon: x.icon, title: x.title, sub: x.sub, group: x.group, target: x.target, actions: x.actions } : null
+    }
+    onDevActiveChanged: Qt.callLater(choose)
+    function devHint(d) { return d.kind === "project" ? "↵ Code · Ctrl ↵ kitty · Shift ↵ Dolphin" : d.kind === "file" ? "↵ Open · Shift ↵ Show" : "↵" }
     property var info: ({})
     property string infoFor: ""
     onSelectedChanged: { info = ({}); infoTimer.restart() }
@@ -195,6 +243,7 @@ PlasmoidItem {
     function open() {
         openedAt = Date.now()
         if (!projects.length || Date.now() - projectsAt > 60000) { projectsAt = Date.now(); exec.connectSource(devPy + " projects") }
+        exec.connectSource(moodCmd)
         field.text = ""
         showTips = false
         win.visible = true
@@ -202,27 +251,6 @@ PlasmoidItem {
         field.forceActiveFocus()
     }
     function close() { win.visible = false; field.text = "" }
-
-    // for testing the window on its own: `plasmawindowed org.frost.spotlight frost-test:QUERY`
-    // (add frost-shot:/path.png to save a picture of it and quit)
-    Timer {
-        interval: 1500; running: Qt.application.name === "plasmawindowed"
-        onTriggered: {
-            const args = Qt.application.arguments
-            const a = args.find(x => x.startsWith("frost-test:"))
-            if (!a) return
-            root.ready = true; root.open()
-            const t = a.slice(11)
-            if (t === "?") root.showTips = true; else field.text = t
-            if (args.find(x => x === "frost-pin")) root.pinned = true
-            const shot = args.find(x => x.startsWith("frost-shot:"))
-            if (shot) shotTimer.start()
-        }
-    }
-    Timer {
-        id: shotTimer; interval: 2500
-        onTriggered: panel.grabToImage(r => { r.saveToFile(Qt.application.arguments.find(x => x.startsWith("frost-shot:")).slice(11)); Qt.quit() })
-    }
 
     fullRepresentation: Item {
         Layout.preferredWidth: 1; Layout.minimumWidth: 1; Layout.maximumWidth: 1
@@ -517,7 +545,7 @@ PlasmoidItem {
                                 Keys.onReturnPressed: (e) => root.runSelected(e)
                                 Keys.onEnterPressed: (e) => root.runSelected(e)
                             }
-                            Text { visible: results.querying; text: "…"; color: st.muted; font.pixelSize: 15 }
+                            Text { visible: search.querying; text: "…"; color: st.muted; font.pixelSize: 15 }
                             IconButton { icon: "edit-clear-locationbar-rtl"; size: 28; tip: "Clear"
                                          visible: field.text.length > 0
                                          onClicked: { field.text = ""; field.forceActiveFocus() } }
@@ -540,103 +568,56 @@ PlasmoidItem {
                 Layout.alignment: Qt.AlignTop
                 spacing: 0
                 // ---- developer results (projects, files, commands, GitHub)
-                ListView {
+                Rows {
                     id: devList
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(contentHeight, root.maxListH)
+                    onCurrentChanged: Qt.callLater(root.choose)
+                    Layout.preferredHeight: Math.min(contentHeight, root.maxListH)      // more than fit scroll with the selection
                     visible: count > 0
                     interactive: false
-                    clip: true                 // more results than fit would draw over Plasma's list below
-                    model: root.devItems
-                    onCountChanged: Qt.callLater(forceLayout)
-                    section.property: "group"
-                    section.criteria: ViewSection.FullString
-                    delegate: ResultRow {
+                    items: root.devItems
+                    row: ResultRow {
                         required property int index
                         required property var modelData
-                        width: ListView.view.width
+                        width: parent ? parent.width : 0
                         category: modelData.group
-                        firstInGroup: ListView.section !== ListView.previousSection
+                        firstInGroup: index === 0 || root.devItems[index - 1]?.group !== modelData.group
                         sepAbove: index > 0 && firstInGroup
                         icon: modelData.icon
                         title: modelData.title
                         sub: modelData.sub
                         mono: modelData.kind === "cmd"
-                        current: root.devActive && ListView.isCurrentItem
-                        hint: modelData.kind === "project" ? "↵ Code · Ctrl ↵ kitty · Shift ↵ Dolphin"
-                            : modelData.kind === "file" ? "↵ Open · Shift ↵ Show" : "↵"
+                        current: root.devActive && devList.currentIndex === index
+                        hint: root.devHint(modelData)
                         onActivated: (mods) => root.runDev(modelData, mods)
-                        readonly property var info: ({ icon: modelData.icon, title: modelData.title, sub: modelData.sub, group: modelData.group,
-                                                       target: modelData.kind === "project" || modelData.kind === "file" ? modelData.arg : "",
-                                                       hint: hint })
                     }
                 }
 
                 // ---- Plasma's results
-                ListView {
+                Rows {
                     id: list
                     Layout.fillWidth: true
+                    onCurrentChanged: Qt.callLater(root.choose)
                     Layout.preferredHeight: Math.min(contentHeight, Math.max(0, root.maxListH - (devList.visible ? devList.height : 0)))
                     visible: count > 0
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    highlightMoveDuration: 0
-                    keyNavigationWraps: true
-                    currentIndex: 0
-                    cacheBuffer: 2000          // keep every result instantiated, for Tab between groups
-                    // row heights depend on the group headers, which settle a moment after the rows are
-                    // created; while typing fast that left stale rows drawn on top of each other
-                    onCountChanged: Qt.callLater(forceLayout)
-                    onContentHeightChanged: Qt.callLater(forceLayout)
                     QQC2.ScrollBar.vertical: QQC2.ScrollBar { policy: QQC2.ScrollBar.AsNeeded }
-
-                    model: Milou.ResultsModel {
-                        id: results
-                        queryString: root.special ? "" : field.text
-                        limit: 24
-                        onQueryStringChanged: list.currentIndex = 0
-                        onModelReset: list.currentIndex = 0
-                        onQueryStringChangeRequested: (q, pos) => { field.text = q; field.cursorPosition = pos }
-                    }
-
-                    section.property: "category"
-                    section.criteria: ViewSection.FullString
-
-                    delegate: ResultRow {
-                        id: row
+                    row: ResultRow {
                         required property int index
-                        required property var model
-                        width: ListView.view.width
-                        category: ListView.section
-                        firstInGroup: ListView.section !== ListView.previousSection
-                        sepAbove: (index > 0 && firstInGroup) || (index === 0 && devList.count > 0)
-                        icon: model.decoration
-                        title: model.display || ""
-                        sub: model.subtext || ""
-                        current: !root.devActive && ListView.isCurrentItem
+                        required property var modelData
+                        width: parent ? parent.width : 0
+                        category: modelData.group
+                        firstInGroup: modelData.first
+                        sepAbove: modelData.first && (index > 0 || devList.count > 0)
+                        icon: modelData.icon
+                        title: modelData.title
+                        sub: modelData.sub
+                        current: !root.devActive && list.currentIndex === index
                         hint: "↵"
-                        onActivated: { root.devActive = false; list.currentIndex = row.index; list.runCurrent(null) }
-                        readonly property var info: ({ icon: model.decoration, title: model.display || "", sub: model.subtext || "", group: ListView.section,
-                                                       target: model.urls && model.urls.length ? model.urls[0].toString() : "",
-                                                       actions: (model.actions || []).map(a => a.text || "").filter(t => t) })
+                        onActivated: { root.devActive = false; list.currentIndex = index; list.runCurrent(null) }
                     }
-
-                    function runCurrent(e) {
-                        if (count === 0) return
-                        const ix = results.index(currentIndex, 0)
-                        const ok = (e && e.modifiers & Qt.ShiftModifier) ? results.runAction(ix, 0) : results.run(ix)
-                        if (ok) root.close()
-                    }
+                    function runCurrent(e) { if (search.run(current, !!e && (e.modifiers & Qt.ShiftModifier) !== 0)) root.close() }
                     // Tab: jump to the first result of the next group (wraps around)
-                    function nextGroup() {
-                        if (count === 0) return
-                        const sec = currentItem ? currentItem.ListView.section : ""
-                        for (let i = currentIndex + 1; i < count; i++) {
-                            const it = itemAtIndex(i)
-                            if (it && it.ListView.section !== sec) { currentIndex = i; return }
-                        }
-                        currentIndex = 0
-                    }
+                    function nextGroup() { const n = items.findIndex((r, i) => i > currentIndex && r.first); currentIndex = Math.max(0, n) }
                 }
 
                 }   // the lists
@@ -651,7 +632,7 @@ PlasmoidItem {
                 // ---- nothing found
                 Item {
                     id: noResults
-                    visible: field.text.length > 0 && !panel.hasResults && !results.querying
+                    visible: field.text.length > 0 && !panel.hasResults && !search.querying
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.rowH
                     Text { x: root.catW; anchors.verticalCenter: parent.verticalCenter
@@ -682,6 +663,9 @@ PlasmoidItem {
                     Tip { k: "fr"; v: "projects in ~/dev   ↵ Code · Ctrl+↵ kitty · Shift+↵ Dolphin" }
                     Tip { k: "> ls -la"; v: "run a command in kitty" }
                     Tip { k: "gh: frost"; v: "your GitHub repos, or search GitHub" }
+                    Tip { k: "timer 10 tea"; v: "a timer in the island  (also 90s, 1h30)" }
+                    Tip { k: "add fri 5pm Dentist"; v: "an event in the calendar" }
+                    Tip { k: "mood frost"; v: "change the desktop's mood  ·  focus: start or pause the focus timer" }
                     Tip { k: "↑ ↓  Tab  Esc"; v: "move, next group, close   ·   Shift+↵ first extra action" }
                 }
             }

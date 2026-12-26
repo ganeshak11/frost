@@ -10,6 +10,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.notificationmanager as NotificationManager
+import "../../../../../frost/bus"
 
 PlasmoidItem {
     id: root
@@ -93,7 +94,7 @@ PlasmoidItem {
         if (remaining > 0) return
         if (phase === "focus") {
             addFocus(cfg.focusMinutes * 60, true)
-            cfg.streak = cfg.streak + 1
+            cfg.streak = todayStats.sessions      // every fourth of the day earns the long break
             silence(false)
             notify("Focus session done", projectName + ": time for a " + currentBreak + "-minute break.")
             start("break", currentBreak * 60)
@@ -103,6 +104,10 @@ PlasmoidItem {
         }
     }
     Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.tick() }
+    // for the island: how it stands; and from it: pause, carry on, stop
+    Binding { target: Bus; property: "focus"; value: ({ phase: root.phase, endsAt: Number(root.cfg.endsAt), pausedLeft: root.cfg.pausedLeft, total: root.total, project: root.cfg.project }) }
+    Connections { target: Bus; function onFocusDo(what) { if (what === "reset") root.reset(); else if (what !== "start" || root.phase === "idle") root.toggle() } }
+    function lengthen(by) { cfg.focusMinutes = Math.max(5, Math.min(120, cfg.focusMinutes + by)); tick() }
 
     fullRepresentation: GlassCard {
         id: card
@@ -147,11 +152,21 @@ PlasmoidItem {
                         color: root.isFocus && root.running ? st.accent : st.muted; font.pixelSize: 10; font.letterSpacing: 2
                     }
                     Text {
+                        id: clockText
                         Layout.alignment: Qt.AlignHCenter
                         text: Math.floor(root.remaining / 60) + ":" + String(root.remaining % 60).padStart(2, "0")
                         color: st.text; font.family: st.mono; font.pixelSize: card.compact ? 24 : 28
                     }
                 }
+                // how long: only while nothing runs
+                component Step: Text {
+                    property int by
+                    visible: root.phase === "idle"; text: by < 0 ? "−" : "+"; color: sm.containsMouse ? st.text : st.muted; font.pixelSize: 24
+                    anchors.verticalCenter: parent.verticalCenter
+                    MouseArea { id: sm; anchors.fill: parent; anchors.margins: -10; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.lengthen(by) }
+                }
+                Step { by: -5; anchors.right: parent.left; anchors.rightMargin: 14 }
+                Step { by: 5; anchors.left: parent.right; anchors.leftMargin: 14 }
             }
 
             ColumnLayout {
@@ -186,7 +201,7 @@ PlasmoidItem {
                 }
                 Rectangle { visible: !card.compact; Layout.fillWidth: true; height: 1; color: st.faint; Layout.topMargin: 2 }
                 Text {
-                    text: "Today " + root.hm(root.todaySeconds) + "  ·  " + root.todayStats.sessions + " sessions"
+                    text: "Today " + root.hm(root.todaySeconds) + "  ·  " + root.todayStats.sessions + (root.todayStats.sessions === 1 ? " session" : " sessions")
                     Layout.alignment: card.compact ? Qt.AlignHCenter : Qt.AlignLeft
                     color: st.text; font.family: st.mono; font.pixelSize: 11
                 }

@@ -4,7 +4,7 @@
 //   │ Wi-Fi  BT │     │     │                 right-click Wi-Fi / Bluetooth for its list,
 //   │ Air    TS │ ☀   │ 🔊  │                 click the module around the bubbles for
 //   ├───────────┼─────┼─────┤                 all four with names and details
-//   │  Focus    │Night│ Mic │   faders        drag (from where they are) or scroll; click the speaker to mute
+//   │  Silent   │Night│ Mic │   faders        drag (from where they are) or scroll; click the speaker to mute
 //   ├─────┬─────┼─────┼─────┤   Sound         outputs, inputs and per-app volume
 //   │Sound│Shot │Sett.│Power│   Power         Plasma's shutdown screen (it always asks)
 //   └─────┴─────┴─────┴─────┘
@@ -17,6 +17,7 @@ import QtQuick.Controls as QQC2
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
+import "../../../../../frost/bus"
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.networkmanagement as PlasmaNM
 import org.kde.bluezqt as BluezQt
@@ -38,10 +39,8 @@ PlasmoidItem {
     readonly property bool airplane: !nm.wirelessEnabled && btBlocked
     readonly property bool dndOn: notif.notificationsInhibitedUntil !== undefined
                                   && !isNaN(notif.notificationsInhibitedUntil) && notif.notificationsInhibitedUntil > new Date()
-    property bool nightOn: false
-    property string tsState: "…"         // on, off, none (not installed)
+    readonly property string tsState: Sys.tailscale.state          // on, off, login, none (not installed)
     property string tsHint: ""
-    property string ssid: ""
 
     property int btTick: 0
     Connections { target: BluezQt.Manager; function onDeviceChanged() { root.btTick++ } }
@@ -53,8 +52,8 @@ PlasmoidItem {
         const b = c[0].battery ? c[0].battery.percentage : -1
         return c[0].name + (b >= 0 ? "  ·  " + b + "%" : "")
     }
-    readonly property string wifiWhat: !nm.wirelessEnabled ? "Off" : ssid || "Not connected"
-    readonly property string tsWhat: tsHint || ({ on: "Connected", off: "Off", none: "Not installed" })[tsState] || "…"
+    readonly property string wifiWhat: !nm.wirelessEnabled ? "Off" : !Sys.net.connected || Sys.net.kind !== "Wi-Fi" ? "Not connected" : Sys.net.name + (Sys.net.login ? "  ·  needs a sign-in" : !Sys.net.online ? "  ·  no internet" : "")
+    readonly property string tsWhat: tsHint || ({ on: "Connected", off: "Off", none: "Not installed", login: "Needs a sign-in" })[tsState] || "…"
     readonly property bool outputIsBt: lv.sinks.some(s => s.default && s.bt)
 
     function setAirplane(on) {
@@ -66,61 +65,24 @@ PlasmoidItem {
         else { const d = new Date(); d.setFullYear(d.getFullYear() + 1); notif.notificationsInhibitedUntil = d }
         notif.save()
     }
-    function toggleTs() { if (tsState !== "none") exec.run(tsState === "on" ? "tailscale down" : "tailscale up") }
+    // (Tailscale answers with an error when this user may not switch it: then say so)
+    function toggleTs() { if (tsState !== "none") { tsHint = tsState === "on" ? "Switching off…" : "Connecting…"; exec.connectSource(tsState === "on" ? "tailscale down" : "tailscale up --timeout 20s") } }
 
     // ---- pages: "" (the grid), network, wifi, bluetooth, audio
     property string page: ""
     property string back: ""             // where the back button goes
     function show(p, from) { back = from || ""; page = p }
 
-    readonly property string qd: "qdbus6 org.kde.KWin /org/kde/KWin/NightLight org.freedesktop.DBus.Properties.Get org.kde.KWin.NightLight "
-    readonly property string cmdNight: "echo $(" + qd + "enabled) $(" + qd + "inhibited)"
-    readonly property string cmdTs: "command -v tailscale >/dev/null || { echo none; exit; }; tailscale status >/dev/null 2>&1 && echo on || echo off"
-    readonly property string cmdSsid: "nmcli -t -f TYPE,NAME connection show --active | sed -n 's/^802-11-wireless://p' | head -1"
-
     P5Support.DataSource {
         id: exec
         engine: "executable"
         onNewData: (src, data) => {
-            const out = (data["stdout"] || "").trim(), err = (data["stderr"] || "").trim()
-            if (src === root.cmdNight) {
-                const p = out.split(/\s+/); root.nightOn = p[0] === "true" && p[1] !== "true"
-            } else if (src === root.cmdTs) {
-                root.tsState = out
-            } else if (src === root.cmdSsid) {
-                root.ssid = out
-            } else if (src.startsWith("tailscale up") || src.startsWith("tailscale down")) {
-                root.tsHint = data["exit code"] === 0 ? "" : (/access denied|permission|operator/i.test(err) ? "Needs operator" : "Failed")
-                run(root.cmdTs)
-            } else if (src.startsWith("qdbus6 org.kde.kglobalaccel")) {
-                nightCheck.restart()
-            }
             disconnectSource(src)
-        }
-        function run(c) { connectSource(c) }
-    }
-    Timer { interval: 8000; running: true; repeat: true; triggeredOnStart: true
-            onTriggered: { exec.run(root.cmdNight); exec.run(root.cmdTs); exec.run(root.cmdSsid) } }
-    Timer { id: nightCheck; interval: 600; onTriggered: exec.run(root.cmdNight) }
-    Connections { target: nm; function onWirelessEnabledChanged() { ssidCheck.restart() } }
-    Timer { id: ssidCheck; interval: 2500; onTriggered: exec.run(root.cmdSsid) }
-
-    // for testing on its own:
-    //   plasmawindowed org.frost.controls frost-test:main|network|wifi|bluetooth|audio [frost-shot:/path.png]
-    Timer {
-        interval: 1500; running: Qt.application.name === "plasmawindowed"
-        onTriggered: {
-            const args = Qt.application.arguments, a = args.find(x => x.startsWith("frost-test:"))
-            if (!a) return
-            const p = a.slice(11)
-            root.show(p === "main" ? "" : p)
-            if (args.find(x => x.startsWith("frost-shot:"))) shotTimer.start()
+            root.tsHint = data["exit code"] === 0 ? "" : /access denied|permission|operator/i.test(data["stderr"] || "") ? "Needs operator" : "Didn't work"
+            tsClear.restart()
         }
     }
-    Timer {
-        id: shotTimer; interval: 3500
-        onTriggered: root.fullRepresentationItem.grabToImage(r => { r.saveToFile(Qt.application.arguments.find(x => x.startsWith("frost-shot:")).slice(11)); Qt.quit() })
-    }
+    Timer { id: tsClear; interval: 6000; onTriggered: root.tsHint = "" }
 
     fullRepresentation: GlassCard {
         id: card
@@ -347,6 +309,7 @@ PlasmoidItem {
             Fader {
                 x: card.at(2); y: 0; width: card.u; height: card.span(2)
                 kind: "light"; value: lv.light; icon: "brightness-high"; tip: "Brightness"
+                enabled: lv.hasLight; opacity: enabled ? 1 : 0.4
             }
             Fader {
                 x: card.at(3); y: 0; width: card.u; height: card.span(2)
@@ -355,7 +318,7 @@ PlasmoidItem {
                 mutedIcon: "audio-volume-muted"
             }
 
-            Rectangle {   // Focus (Do Not Disturb), 2 x 1
+            Rectangle {   // Silent (Do Not Disturb), 2 x 1
                 id: focusTile
                 x: 0; y: card.at(2); width: card.span(2); height: card.u
                 radius: card.mr
@@ -377,9 +340,9 @@ PlasmoidItem {
                     }
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 0
-                        Text { text: "Focus"; color: root.dndOn ? st.textOnFill : st.text
+                        Text { text: "Silent"; color: root.dndOn ? st.textOnFill : st.text
                                font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                        Text { text: root.dndOn ? "Do Not Disturb" : "Off"; color: root.dndOn ? Qt.rgba(0.1, 0.1, 0.12, 0.7) : st.muted
+                        Text { text: root.dndOn ? "No banners" : "Off"; color: root.dndOn ? Qt.rgba(0.08, 0.08, 0.08, 0.7) : st.muted
                                font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                     }
                 }
@@ -387,8 +350,8 @@ PlasmoidItem {
             }
             Tile {
                 x: card.at(2); y: card.at(2); width: card.u; height: card.u
-                icon: "redshift-status-on"; on: root.nightOn; tip: "Night Light"
-                onHit: exec.run('qdbus6 org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component.invokeShortcut "Toggle Night Color"')
+                icon: "redshift-status-on"; on: Sys.nightOn; tip: Sys.nightOn ? "Night Light on" : "Night Light off"
+                onHit: Sys.toggleNight()
             }
             Tile {
                 x: card.at(3); y: card.at(2); width: card.u; height: card.u
@@ -405,17 +368,17 @@ PlasmoidItem {
             Tile {
                 x: card.at(1); y: card.at(3); width: card.u; height: card.u
                 icon: "camera-photo-symbolic"; tip: "Screenshot (region)"
-                onHit: exec.run("spectacle -r")
+                onHit: Sys.run("spectacle -r")
             }
             Tile {
                 x: card.at(2); y: card.at(3); width: card.u; height: card.u
                 icon: "preferences-system-symbolic"; tip: "System Settings"
-                onHit: exec.run("systemsettings")
+                onHit: Sys.settings()
             }
             Tile {
                 x: card.at(3); y: card.at(3); width: card.u; height: card.u
                 icon: "system-shutdown-symbolic"; tip: "Power"
-                onHit: exec.run("qdbus6 org.kde.LogoutPrompt /LogoutPrompt promptAll")
+                onHit: Sys.run("qdbus6 org.kde.LogoutPrompt /LogoutPrompt promptAll")
             }
         }
 
@@ -542,7 +505,7 @@ PlasmoidItem {
                              bluetooth: "Bluetooth Settings…", audio: "Sound Settings…" })[sheet.shown] || ""
                     color: setM.containsMouse ? st.accent : st.muted; font.pixelSize: 12
                     MouseArea { id: setM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: exec.run("systemsettings " + parent.kcm[sheet.shown]) }
+                                onClicked: Sys.settings(parent.kcm[sheet.shown]) }
                 }
             }
         }

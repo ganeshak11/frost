@@ -5,5 +5,7 @@
     <entry name="city" type="String"><default>Mysuru</default></entry>
     <entry name="latitude" type="Double"><default>12.2958</default></entry>
     <entry name="longitude" type="Double"><default>76.6394</default></entry>
+    <entry name="rainAlerts" type="Bool"><default>true</default></entry>
+    <entry name="last" type="String"><default></default></entry>
   </group>
 </kcfg>
