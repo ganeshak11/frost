@@ -35,14 +35,22 @@ What travels over it:
   actions      POST /laptop/do/<action>, from the phone's home screen: backup (starts fortis-backup.service),
                ring (a sound, to find the laptop), lock (the screen), clipboard (the text sent along).
                Only these four; nothing the phone sends is ever run as a command.
+  music        live, both ways, so each one's music card can show and control what the other plays.
+               GET /live?since=N&wait=S: answers when the laptop's music changes or a button on the
+               laptop's card is meant for the phone, else after S seconds. The phone holds this while
+               its home screen shows or it plays something itself. Artwork: GET /laptop/art/<id>,
+               POST /phone/art/<id>. The laptop's card presses POST /phone/do/<action> (from this
+               laptop only). Players that only mirror the phone (KDE Connect) are left out.
 The phone always calls the laptop (Android can't keep a server running), every few
 minutes and whenever Frost opens. If the laptop is off, the phone catches up later.
 """
 import hashlib
+import urllib.parse
 import urllib.request
 import json
 import os
 import re
+import select
 import socket
 import subprocess
 import sys
@@ -51,7 +59,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PORT = 47830
+PORT = int(os.environ.get("FROST_LINK_PORT") or 47830)      # (another one for tests)
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 NOTES = DATA / "frost-notes"
 SCREEN = DATA / "frost/screentime"
@@ -60,7 +68,7 @@ OTA = DATA / "prism/ota"
 PLASMA = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-VERSION = 4
+VERSION = 5
 
 
 def sh(*cmd, timeout=3):
@@ -125,21 +133,185 @@ def battery():
     return None
 
 
+SEP, END = "\x1f", "\x1e"
+FIELDS = ("status", "playerInstance", "playerName", "title", "artist", "album", "mpris:length", "mpris:artUrl", "position")
+MIRRORS = "--ignore-player=kdeconnect,playerctld"      # the phone's own music, shown here by KDE Connect; and a proxy for the others
+_player = {"now": None, "art": None}                   # the player that is shown, for its buttons; (id, file or address) of its picture
+
+
+def art_of(url):
+    """(id, file or https address) of a player's artwork; the id changes with the picture."""
+    if url.startswith("file://"):
+        f = urllib.parse.unquote(url[7:].split("#")[0])
+        try:
+            return hashlib.sha1(f"{f}|{os.stat(f).st_mtime_ns}".encode()).hexdigest()[:16], f
+        except OSError:
+            return None
+    if url.startswith("https://"):
+        return hashlib.sha1(url.encode()).hexdigest()[:16], url
+    return None
+
+
 def media():
     """The playing MPRIS player, or the first one there is."""
-    fmt = "{{status}}\t{{playerName}}\t{{title}}\t{{artist}}\t{{album}}\t{{mpris:length}}\t{{position}}"
-    rows = [r.split("\t") for r in sh("playerctl", "-a", "metadata", "--format", fmt).splitlines() if r.count("\t") == 6]
+    fmt = SEP.join("{{%s}}" % f for f in FIELDS) + END
+    rows = [r.lstrip("\n").split(SEP) for r in sh("playerctl", MIRRORS, "-a", "metadata", "--format", fmt).split(END)]
+    rows = [dict(zip(FIELDS, r)) for r in rows if len(r) == len(FIELDS)]
+    rows = [r for r in rows if r["status"] in ("Playing", "Paused") and (r["title"] or r["status"] == "Playing")]
     if not rows:
+        _player.update(now=None, art=None)
         return None
-    rows.sort(key=lambda r: r[0] != "Playing")
-    st, player, title, artist, album, length, pos = rows[0]
-    def us(x):
+    # the one playing; among several the one that was shown before
+    rows.sort(key=lambda r: (r["status"] != "Playing", r["playerInstance"] != _player["now"]))
+    m = rows[0]
+    art = art_of(m["mpris:artUrl"])
+    _player.update(now=m["playerInstance"], art=art)
+    def ms(x):
         try:
             return int(x) // 1000
         except ValueError:
             return 0
-    return {"playing": st == "Playing", "player": player.split(".")[0], "title": title, "artist": artist,
-            "album": album, "duration": us(length), "position": us(pos), "at": int(time.time() * 1000)}
+    return {"playing": m["status"] == "Playing", "player": m["playerName"].split(".")[0], "title": m["title"], "artist": m["artist"],
+            "album": m["album"], "duration": ms(m["mpris:length"]), "position": ms(m["position"]), "at": int(time.time() * 1000),
+            "art": art[0] if art else ""}
+
+
+# ---------- live: the laptop's music to the phone, and the card's buttons for the phone ----------
+_live = threading.Condition()
+_now = {"v": int(time.time()), "media": None, "until": 0.0, "held": 0, "left": 0.0}      # the phone listens until; how many are waiting; when the last one was answered
+_todo = []                                                                   # [(when, action, ms)] for the phone
+
+
+def position(m, now=None):
+    return m["position"] + (max(0, (now or time.time()) * 1000 - m["at"]) if m["playing"] else 0)
+
+
+def changed(a, b):
+    if a is None or b is None:
+        return a is not b
+    return any(a[k] != b[k] for k in ("playing", "player", "title", "artist", "duration", "art")) or abs(position(a, b["at"] / 1000) - b["position"]) > 2500
+
+
+def look():
+    m = media()
+    with _live:
+        if changed(_now["media"], m):
+            _now["media"], _now["v"] = m, _now["v"] + 1
+            _live.notify_all()
+
+
+def watch():
+    """Follows the players only while the phone listens; one playerctl that sleeps until something changes."""
+    fmt = "{{playerInstance}}{{status}}{{title}}{{artist}}{{mpris:artUrl}}{{mpris:length}}"
+    while True:
+        with _live:
+            while time.time() > _now["until"]:
+                _live.wait()
+        look()
+        try:
+            p = subprocess.Popen(["playerctl", MIRRORS, "-a", "-F", "metadata", "--format", fmt], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            time.sleep(30)
+            continue
+        try:
+            while time.time() < _now["until"] and p.poll() is None:
+                if select.select([p.stdout], [], [], 5)[0]:
+                    if not os.read(p.stdout.fileno(), 65536):
+                        break
+                    time.sleep(0.15)            # title, artist and picture come one after the other
+                look()                          # also every five seconds: jumping within a song isn't announced
+        finally:
+            p.kill()
+            p.wait()
+            p.stdout.close()
+        time.sleep(0.5)
+
+
+def live(since, wait):
+    """What the phone should know, as soon as there is something new; at the latest after `wait` seconds."""
+    end = time.time() + wait
+    with _live:
+        _now["until"] = max(_now["until"], end + 15)
+        _now["held"] += 1
+        _live.notify_all()
+        try:
+            while True:
+                _todo[:] = [t for t in _todo if time.time() - t[0] < 10]       # a press is meant for now, not for later
+                if _todo or _now["v"] != since or time.time() >= end:
+                    break
+                _live.wait(max(0.05, end - time.time()))
+        finally:
+            _now["held"] -= 1
+            _now["left"] = time.time()
+        do = [{"action": a, "ms": ms} for _, a, ms in _todo]
+        _todo.clear()
+        m = _now["media"]
+        return {"v": _now["v"], "media": dict(m, position=int(position(m))) if m else None, "do": do}
+
+
+def press(action, ms):
+    """A button of the laptop's card, for the phone. True when the phone is listening."""
+    with _live:
+        if not _now["held"] and time.time() > _now["left"] + 3:            # (it asks again within a second)
+            return False
+        _todo.append((time.time(), action, ms))
+        _live.notify_all()
+        return True
+
+
+# ---------- the phone's status and artwork ----------
+_phone = threading.Lock()
+
+
+def phone_file():
+    return LINK / "phone.json"
+
+
+def phone_art(aid):
+    return LINK / f"phone-art-{aid}.jpg"
+
+
+def got_status(st):
+    """Kept for this laptop's widgets. Times are this laptop's: the phone's clock may differ. True: send the artwork."""
+    st["received"] = int(time.time())
+    m = st.get("media")
+    need = False
+    if isinstance(m, dict):
+        m["at"] = int(time.time() * 1000)
+        aid = str(m.get("art") or "")
+        if aid and ID_RE.match(aid):
+            need = not phone_art(aid).exists()
+            m["artFile"] = "" if need else str(phone_art(aid))
+    with _phone:
+        st["until"] = int(_now["until"])
+        write_atomic(phone_file(), json.dumps(st).encode())
+    return need
+
+
+def update_phone(change):
+    with _phone:
+        try:
+            st = json.loads(phone_file().read_text())
+            if change(st) is not False:
+                write_atomic(phone_file(), json.dumps(st).encode())
+        except (OSError, ValueError, TypeError):
+            pass
+
+
+def got_art(aid, body):
+    if body[:2] != b"\xff\xd8":
+        raise ValueError("not a JPEG")
+    write_atomic(phone_art(aid), body)
+    for f in LINK.glob("phone-art-*.jpg"):
+        if f.name != phone_art(aid).name:
+            f.unlink(missing_ok=True)
+
+    def add(st):
+        m = st.get("media")
+        if not isinstance(m, dict) or str(m.get("art")) != aid:
+            return False
+        m["artFile"] = str(phone_art(aid))
+    update_phone(add)
 
 
 def screentime_total(day):
@@ -412,6 +584,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.rfile.read(n)
 
     def guard(self):
+        # a web page open in this laptop's browser also comes from 127.0.0.1: browsers say so, our own apps never do
+        if self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site", "none") != "none":
+            self.reply(403, {"error": "not for web pages"})
+            return False
         if not allowed(self.client_address[0]):
             self.reply(403, {"error": "not one of your devices"})
             return False
@@ -445,6 +621,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"name": "frost-link", "version": VERSION, "host": socket.gethostname()})
         if p == "/laptop":
             return self.reply(200, laptop_status(self.client_address[0]))
+        if p == "/live":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            n = lambda k, d: int(q.get(k, [""])[0]) if q.get(k, [""])[0].isdigit() else d
+            wait = min(120, max(0, n("wait", 25)))
+            until = int(time.time() + wait + 15)
+            update_phone(lambda st: st.update(until=until, received=int(time.time())))
+            return self.reply(200, live(n("since", 0), wait))
+        if p.startswith("/laptop/art/"):
+            art = _player["art"]
+            if not art or p.rsplit("/", 1)[1] != art[0]:
+                return self.reply(404, {"error": "no such picture"})
+            if art[1].startswith("https://"):
+                return self.reply(200, {"url": art[1]})
+            try:
+                if os.path.getsize(art[1]) > 8 * 1024 * 1024:
+                    raise OSError
+                b = Path(art[1]).read_bytes()
+            except OSError:
+                return self.reply(404, {"error": "no such picture"})
+            if not b.startswith((b"\xff\xd8", b"\x89PNG", b"GIF8", b"RIFF")):          # pictures only, whatever a player names
+                return self.reply(404, {"error": "no such picture"})
+            return self.reply(200, b, "application/octet-stream")
         if p == "/fortis":
             return self.reply(200, fortis_summary())
         if p == "/observe/config":
@@ -514,10 +712,20 @@ class Handler(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         try:
             if p == "/phone/status":
-                st = json.loads(self.body())
-                st["received"] = int(time.time())
-                write_atomic(LINK / "phone.json", json.dumps(st).encode())
+                return self.reply(200, {"ok": True, "needArt": got_status(json.loads(self.body()))})
+            if p.startswith("/phone/art/"):
+                aid = p.rsplit("/", 1)[1]
+                if not ID_RE.match(aid):
+                    return self.reply(400, {"error": "bad id"})
+                got_art(aid, self.body())
                 return self.reply(200, {"ok": True})
+            if p.startswith("/phone/do/"):
+                action, n = p.rsplit("/", 1)[1], self.body().decode("utf-8", "replace").strip()
+                if self.client_address[0] not in ("127.0.0.1", "::1") or action not in ("play-pause", "next", "previous", "seek"):
+                    return self.reply(404, {"error": "unknown"})
+                if press(action, int(n) if n.isdigit() else 0):
+                    return self.reply(200, {"ok": True})
+                return self.reply(503, {"error": "The phone isn't listening right now"})
             if p == "/calendar/phone":
                 cal = json.loads(self.body())
                 if not isinstance(cal.get("events"), list):
@@ -540,9 +748,14 @@ class Handler(BaseHTTPRequestHandler):
                     wrong = carry_out(action, text)
                     return self.reply(500, {"error": wrong}) if wrong else self.reply(200, {"ok": True})
             if p.startswith("/laptop/media/"):
-                act = p.rsplit("/", 1)[1]
-                if act in ("play-pause", "next", "previous"):
-                    sh("playerctl", act)
+                button, n = p.rsplit("/", 1)[1], self.body().decode("utf-8", "replace").strip()
+                who = ["-p", _player["now"]] if _player["now"] else [MIRRORS]
+                if button in ("play-pause", "next", "previous"):
+                    sh("playerctl", *who, button)
+                    return self.reply(200, {"ok": True})
+                if button == "seek" and n.isdigit():
+                    sh("playerctl", *who, "position", str(int(n) / 1000))
+                    threading.Timer(0.3, look).start()
                     return self.reply(200, {"ok": True})
         except (ValueError, OSError, subprocess.SubprocessError) as e:
             return self.reply(400, {"error": str(e)})
@@ -562,6 +775,7 @@ def tailscale_ip():
 
 
 def daemon():
+    threading.Thread(target=watch, daemon=True).start()
     threading.Thread(target=serve, args=("127.0.0.1",), daemon=True).start()
     current = None
     while True:   # follow the Tailscale address (it can appear late after login)
